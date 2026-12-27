@@ -1,0 +1,10 @@
+fastapi<1,>=0.115
+livekit-agents[google,sarvam]<2,>=1.9.6
+livekit-api<3,>=2.0.1
+python-dotenv<2,>=1.0
+uvicorn[standard]<1,>=0.30
+langchain<2,>=1.0
+langchain-groq<2,>=1.0
+qdrant-client<2,>=1.12
+sentence-transformers<6,>=3.3
+docling<3,>=2.0

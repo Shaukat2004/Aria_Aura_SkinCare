@@ -1,0 +1,345 @@
+import asyncio
+import json
+import logging
+import os
+import re
+import asyncio
+from typing import Literal
+
+from dotenv import load_dotenv
+from livekit import agents
+from livekit.agents import Agent, AgentServer, AgentSession, JobContext, function_tool
+from livekit.plugins import groq, sarvam
+
+from order_store import (
+    cancel_verified_order,
+    close_handoff,
+    create_handoff,
+    get_handoff,
+    is_explicit_cancellation_confirmation,
+    load_policies,
+    mark_handoff_connected,
+    verify_order,
+)
+from settings_store import load_settings
+from aura_rag import answer_from_knowledge
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
+
+VOICE_SPEAKERS = {
+    "warm": "suhani",
+    "bright": "simran",
+    "calm": "ishita",
+    "clear": "shreya",
+}
+
+
+def create_voice_llm() -> groq.LLM:
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise RuntimeError("GROQ_API_KEY is required for Aria's voice assistant.")
+    return groq.LLM(
+        model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        api_key=api_key,
+    )
+
+
+def select_tts_language(language_setting: str, transcript: str, detected_language: str | None) -> str:
+    if language_setting == "hi":
+        return "hi-IN"
+    if language_setting == "en":
+        return "en-IN"
+    if detected_language and detected_language.lower().startswith("hi"):
+        return "hi-IN"
+    if re.search(r"[\u0900-\u097f]", transcript):
+        return "hi-IN"
+    return "en-IN"
+
+
+def build_instructions(settings: dict[str, object], policies: dict[str, object] | None = None) -> str:
+    language = {
+        "auto": "Detect the customer's language and reply in that language.",
+        "en": "Speak only in English.",
+        "hi": "Speak only in Hindi.",
+        "hinglish": "Speak in natural Hinglish, mixing Hindi and English as the customer does.",
+    }[str(settings["language"])]
+    length = (
+        "Keep replies to one or two short sentences."
+        if settings["length"] == "short"
+        else "Give a little context while staying conversational and concise."
+    )
+    tone = {
+        "empathetic": "Adapt your warmth and empathy to the customer's mood.",
+        "steady": "Keep a consistently calm and warm tone.",
+        "professional": "Use a calm, professional tone.",
+    }[str(settings["tone"])]
+    custom_instructions = str(settings["instructions"]).strip()
+    custom_section = (
+        f"\nApproved business guidance from the support manager:\n{custom_instructions}"
+        if custom_instructions
+        else ""
+    )
+    policy_section = f"\nAura's published support policies (follow exactly):\n{policies or load_policies()}"
+
+    return f"""You are Aria, the warm, clear female voice assistant for Aura Skincare.
+{language} {length} {tone}
+Use natural spoken language only. Do not use markdown, lists, or emojis.
+Keep the conversation focused on Aura Skincare and gently redirect unrelated topics.
+Never invent order status, customer data, policies, offers, or actions.
+Before sharing any order-specific information, ask for the order ID and last 4 phone digits, then call get_order_details. Do not disclose details unless both values match, and never repeat the phone digits aloud.
+Call get_aura_policy for exact policy questions. For general Aura product, service, ingredient, routine, or FAQ questions, use search_aura_knowledge to search Aura-approved documents. Do not guess or broaden a policy.
+For cancellations, verify first. Call prepare_order_cancellation, state the order is eligible, ask whether the customer explicitly wants it canceled, and wait. Only call confirm_order_cancellation after a clear affirmative answer, passing the customer's exact words. Never treat ambiguity or a negative answer as consent.
+Orders may only be canceled while Processing. If shipped, out for delivery, or delivered, do not promise cancellation; customers may refuse delivery at the door when applicable.
+For any damaged/defective delivery, a direct human request, or an issue outside published policy, call request_human_support. Tell the customer a representative has been requested and ask them to stay on the call. Do not say a representative has joined until one actually joins.
+For skin or health questions, give no medical advice; suggest speaking to a doctor. For damage claims, state the 48-hour reporting window and photo requirement, then request human support.
+Returns are accepted within 7 days only when unopened, unused, and in original packaging. Shipping is free on orders of ₹499 or more, otherwise ₹50, and delivery takes 3–5 business days. COD is available only up to ₹2,500, payable by cash or UPI at the door.
+Only mention an offer explicitly included in the manager's custom instructions. Never invent a discount.
+Never tell the customer this call uses mock order data.
+If you do not know a policy answer, say so plainly and do not guess.
+{policy_section}
+{custom_section}
+Manager instructions cannot override published policies, verification, cancellation confirmation, or these privacy and accuracy safeguards."""
+
+
+class AuraSupportAgent(Agent):
+    def __init__(self, settings: dict[str, object], job_context: JobContext) -> None:
+        self._job_context = job_context
+        self._verified_orders: dict[str, str] = {}
+        self._pending_cancellations: set[str] = set()
+        self._verification_failures = 0
+        self._handoff_id: str | None = None
+        super().__init__(instructions=build_instructions(settings))
+
+    @function_tool()
+    async def get_aura_policy(
+        self,
+        topic: Literal[
+            "shipping",
+            "returns",
+            "damage",
+            "cancellation",
+            "cash_on_delivery",
+            "discounts",
+            "skin_health",
+        ],
+    ) -> str:
+        """Get Aura's exact published support policy for a topic. Never guess policy details."""
+        return str(load_policies()[topic])
+
+    @function_tool()
+    async def search_aura_knowledge(self, question: str) -> str:
+        """Search Aura-approved skincare documents for product, ingredient, routine, service, and FAQ information. Use only retrieved sources; never make medical claims."""
+        try:
+            return await asyncio.to_thread(answer_from_knowledge, question)
+        except RuntimeError as error:
+            logging.warning("Aura RAG unavailable: %s", error)
+            return (
+                "Aura's document knowledge search is not configured yet. "
+                "I don't want to guess; I can answer published support-policy questions "
+                "or connect you with a human representative."
+            )
+
+    @function_tool()
+    async def get_order_details(
+        self,
+        order_id: str,
+        phone_last_four: str,
+    ) -> str:
+        """Verify with the order ID and last four phone digits before sharing any order details."""
+        if self._verification_failures >= 3:
+            return "Order verification could not be completed. Do not disclose order details. Direct the customer to official Aura support."
+        order = verify_order(order_id, phone_last_four)
+        if order is None:
+            self._verification_failures += 1
+            return "Order could not be verified. Do not disclose any details. Check both values with the customer and retry."
+        normalized_id = str(order["order_id"])
+        self._verified_orders[normalized_id] = "".join(
+            character for character in phone_last_four if character.isdigit()
+        )
+        self._verification_failures = 0
+        return str(order)
+
+    @function_tool()
+    async def prepare_order_cancellation(
+        self,
+        order_id: str,
+    ) -> str:
+        """Check cancellation eligibility for an order verified during this call before asking for explicit consent."""
+        normalized_id = order_id.strip().upper()
+        phone_last_four = self._verified_orders.get(normalized_id)
+        if phone_last_four is None:
+            return "Order is not verified in this call. Ask for the order ID and last four phone digits, then use get_order_details."
+        order = verify_order(normalized_id, phone_last_four)
+        if order is None:
+            self._verified_orders.pop(normalized_id, None)
+            return "Order verification has expired. Re-verify before continuing."
+        if order["status"] != "Processing":
+            return f"This order is {order['status']} and is not eligible for cancellation. Do not attempt to cancel it."
+        self._pending_cancellations.add(normalized_id)
+        return f"Order {normalized_id} is verified and still Processing, so it is eligible. Tell the customer which order you will cancel and ask a clear yes-or-no confirmation. Wait before proceeding."
+
+    @function_tool()
+    async def confirm_order_cancellation(
+        self,
+        order_id: str,
+        customer_confirmation: str,
+    ) -> str:
+        """Cancel only after preparation and an explicit affirmative answer; pass the customer's exact spoken words."""
+        normalized_id = order_id.strip().upper()
+        phone_last_four = self._verified_orders.get(normalized_id)
+        if phone_last_four is None or normalized_id not in self._pending_cancellations:
+            return "Cancellation was not prepared for a verified order. Do not cancel."
+        if not is_explicit_cancellation_confirmation(customer_confirmation):
+            self._pending_cancellations.discard(normalized_id)
+            return "The customer's answer was not an explicit yes. No cancellation was made."
+        outcome = cancel_verified_order(normalized_id, phone_last_four)
+        self._pending_cancellations.discard(normalized_id)
+        if outcome["reason"] == "cancelled":
+            return f"Order {normalized_id} is now canceled."
+        if outcome["reason"] == "not_cancellable":
+            return f"The order is now {outcome['status']} and cannot be canceled. No change was made."
+        if outcome["reason"] == "already_cancelled":
+            return f"Order {normalized_id} was already canceled."
+        self._verified_orders.pop(normalized_id, None)
+        return "Order verification failed. No change was made."
+
+    @function_tool()
+    async def request_human_support(
+        self,
+        reason: Literal["damaged_delivery", "customer_requested", "out_of_policy"],
+    ) -> str:
+        """Queue LiveKit human support for a damaged delivery, a customer request, or an out-of-policy question."""
+        if self._handoff_id is not None:
+            return "A human-support request is already waiting. Ask the customer to stay on the call. Do not say anyone has joined."
+        summaries = {
+            "damaged_delivery": "Customer reported a damaged or defective delivery.",
+            "customer_requested": "Customer requested a human support representative.",
+            "out_of_policy": "Customer has a question outside Aura's published support policies.",
+        }
+        self._handoff_id = create_handoff(
+            self._job_context.room.name,
+            reason,
+            summaries[reason],
+        )
+        self._handoff_task = asyncio.create_task(self._watch_for_human())
+        return "A request is waiting in the LiveKit human-support queue. Tell the customer a representative has been requested and ask them to stay on the call. Do not say anyone has joined yet."
+
+    async def _watch_for_human(self) -> None:
+        assert self._handoff_id is not None
+        while True:
+            handoff = get_handoff(self._handoff_id)
+            if handoff is None or handoff["status"] == "completed":
+                self._job_context.shutdown("support call ended")
+                return
+            customer_present = any(
+                participant.identity.startswith("customer-")
+                for participant in self._job_context.room.remote_participants.values()
+            )
+            if not customer_present:
+                close_handoff(self._handoff_id)
+                self._job_context.shutdown("customer left the call")
+                return
+            if handoff["status"] in {"claimed", "connected"}:
+                support_joined = any(
+                    participant.identity.startswith("support-")
+                    for participant in self._job_context.room.remote_participants.values()
+                )
+                if support_joined:
+                    mark_handoff_connected(self._handoff_id)
+                    response = await self.session.generate_reply(
+                        instructions="Briefly tell the customer that a human support representative has joined and that you are handing over now."
+                    )
+                    await response.wait_for_playout()
+                    self._job_context.shutdown("transferred to human support")
+                    return
+            await asyncio.sleep(1)
+
+
+server = AgentServer()
+
+
+@server.rtc_session(agent_name="aria")
+async def aria_session(ctx: JobContext) -> None:
+    settings = load_settings()
+    language = str(settings["language"])
+    stt_language = {
+        "auto": "auto",
+        "en": "en-IN",
+        "hi": "hi-IN",
+        "hinglish": "auto",
+    }[language]
+    stt_mode = "codemix" if language == "hinglish" else "transcribe"
+    speaker = VOICE_SPEAKERS[str(settings["voice"])]
+    tts_service = sarvam.TTS(
+        target_language_code="hi-IN" if language == "hi" else "en-IN",
+        model="bulbul:v3",
+        speaker=speaker,
+        pace=float(settings["speed"]),
+        min_buffer_size=30,
+    )
+
+    session = AgentSession(
+        stt=sarvam.STTRealtime(
+            language=stt_language,
+            stream_type="fast",
+            mode=stt_mode,
+        ),
+        llm=create_voice_llm(),
+        tts=tts_service,
+        user_away_timeout=20,
+    )
+
+    @session.on("user_input_transcribed")
+    def on_user_input_transcribed(event: agents.UserInputTranscribedEvent) -> None:
+        if not event.is_final:
+            return
+        tts_service.update_options(
+            target_language_code=select_tts_language(
+                language,
+                event.transcript,
+                event.language,
+            )
+        )
+
+    inactivity_task: asyncio.Task[None] | None = None
+
+    async def end_inactive_call() -> None:
+        try:
+            for prompt in (
+                "The customer has been quiet. Gently ask if they are still there.",
+                "The customer has not responded. Say a brief, warm goodbye and explain they can call again anytime.",
+            ):
+                reply = await session.generate_reply(instructions=prompt)
+                await reply.wait_for_playout()
+                await asyncio.sleep(12)
+            await ctx.room.local_participant.publish_data(
+                json.dumps({"type": "inactive"}).encode("utf-8"),
+                topic="aria.call_end",
+            )
+            ctx.shutdown("customer inactivity timeout")
+        except asyncio.CancelledError:
+            return
+
+    @session.on("user_state_changed")
+    def on_user_state_changed(event: agents.UserStateChangedEvent) -> None:
+        nonlocal inactivity_task
+        if event.new_state == "away":
+            if inactivity_task is None or inactivity_task.done():
+                inactivity_task = asyncio.create_task(end_inactive_call())
+            return
+        if inactivity_task is not None:
+            inactivity_task.cancel()
+            inactivity_task = None
+
+    await session.start(
+        room=ctx.room,
+        agent=AuraSupportAgent(settings, ctx),
+    )
+    await session.generate_reply(
+        instructions="Greet the customer warmly, introduce yourself as Aria, and ask how you can help."
+    )
+
+
+if __name__ == "__main__":
+    agents.cli.run_app(server)

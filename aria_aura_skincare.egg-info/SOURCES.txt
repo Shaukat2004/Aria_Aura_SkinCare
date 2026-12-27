@@ -1,0 +1,17 @@
+MANIFEST.in
+README.md
+agent.py
+api.py
+aura_rag.py
+ingest.py
+mock_orders.json
+order_store.py
+policies.json
+pyproject.toml
+settings_store.py
+aria_aura_skincare.egg-info/PKG-INFO
+aria_aura_skincare.egg-info/SOURCES.txt
+aria_aura_skincare.egg-info/dependency_links.txt
+aria_aura_skincare.egg-info/requires.txt
+aria_aura_skincare.egg-info/top_level.txt
+tests/test_settings.py
