@@ -21,4 +21,13 @@ dependencies = [
 ]
 
 [tool.setuptools]
-py-modules = ["agent", "api", "manager_store", "order_store", "settings_store", "aura_rag", "ingest"]
+py-modules = [
+  "agent",
+  "api",
+  "call_history_store",
+  "manager_store",
+  "order_store",
+  "settings_store",
+  "aura_rag",
+  "ingest",
+]

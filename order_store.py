@@ -43,11 +43,21 @@ def initialize_order_data() -> None:
                 room_name TEXT NOT NULL,
                 reason TEXT NOT NULL,
                 summary TEXT NOT NULL,
+                customer_name TEXT,
+                order_id TEXT,
+                order_item TEXT,
+                order_status TEXT,
                 status TEXT NOT NULL DEFAULT 'pending',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
+        handoff_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(support_handoffs)")
+        }
+        for column in ("customer_name", "order_id", "order_item", "order_status"):
+            if column not in handoff_columns:
+                connection.execute(f"ALTER TABLE support_handoffs ADD COLUMN {column} TEXT")
         for order in orders:
             order_id = str(order["order_id"])
             if order_id.isdigit():
@@ -192,6 +202,10 @@ def create_handoff(
     room_name: str,
     reason: Literal["damaged_delivery", "customer_requested", "out_of_policy"],
     summary: str,
+    customer_name: str | None = None,
+    order_id: str | None = None,
+    order_item: str | None = None,
+    order_status: str | None = None,
 ) -> str:
     if reason not in HANDOFF_REASONS:
         raise ValueError("Unsupported support handoff reason.")
@@ -200,10 +214,22 @@ def create_handoff(
     with closing(connect_database()) as connection, connection:
         connection.execute(
             """
-            INSERT INTO support_handoffs (handoff_id, room_name, reason, summary)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO support_handoffs (
+                handoff_id, room_name, reason, summary, customer_name,
+                order_id, order_item, order_status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (handoff_id, room_name, reason, summary[:500]),
+            (
+                handoff_id,
+                room_name,
+                reason,
+                summary[:500],
+                customer_name,
+                order_id,
+                order_item,
+                order_status,
+            ),
         )
     return handoff_id
 
@@ -213,7 +239,9 @@ def list_handoffs() -> list[dict[str, Any]]:
     with closing(connect_database()) as connection, connection:
         rows = connection.execute(
             """
-            SELECT handoff_id, reason, summary, status, created_at
+            SELECT
+                handoff_id, reason, summary, customer_name, order_id,
+                order_item, order_status, status, created_at
             FROM support_handoffs
             WHERE status IN ('pending', 'claimed', 'connected')
             ORDER BY created_at DESC

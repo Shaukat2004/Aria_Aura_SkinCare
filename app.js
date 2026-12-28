@@ -236,9 +236,10 @@ document.querySelector("#resetSettings").addEventListener("click", () => {
   );
 });
 
-const protectedViews = new Set(["manager", "settings", "support", "managers"]);
+const protectedViews = new Set(["manager", "call-history", "settings", "support", "managers"]);
 let managerIdentity;
 let managerAuthReady = false;
+let selectedCallId;
 
 function showView() {
   const hash = window.location.hash || "#customer";
@@ -274,6 +275,7 @@ function showView() {
   document.querySelector("#managerLogout").hidden = publicView || !managerIdentity;
   document.querySelector(".save-bar").hidden = targetId !== "settings";
   if (targetId === "settings") void loadRemoteSettings();
+  if (targetId === "call-history") void loadCallHistory();
   if (targetId === "support") void loadHandoffs();
   if (targetId === "managers") void loadManagers();
 }
@@ -495,6 +497,139 @@ document.querySelector("#managerCreateForm").addEventListener("submit", async (e
 
 document.querySelector("#refreshManagers").addEventListener("click", () => void loadManagers());
 
+function formatCallTimestamp(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+async function loadCallHistory() {
+  const status = document.querySelector("#callHistoryStatus");
+  const list = document.querySelector("#callHistoryList");
+  try {
+    const response = await fetch("/api/calls", { headers: getManagerHeaders() });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `Call history returned ${response.status}.`);
+    list.replaceChildren();
+    if (result.length === 0) {
+      selectedCallId = undefined;
+      document.querySelector("#callHistoryDetail").hidden = true;
+      status.textContent = "No calls have been saved yet.";
+      const empty = document.createElement("div");
+      empty.className = "queue-empty";
+      empty.textContent = "Completed calls will appear here.";
+      list.append(empty);
+      return;
+    }
+    status.textContent = `${result.length} saved call${result.length === 1 ? "" : "s"}.`;
+    result.forEach((call) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "call-history-item";
+      button.classList.toggle("is-selected", call.call_id === selectedCallId);
+      button.dataset.callId = call.call_id;
+      const heading = document.createElement("strong");
+      heading.textContent = call.call_id;
+      const timestamp = document.createElement("small");
+      timestamp.textContent = formatCallTimestamp(call.started_at);
+      const summary = document.createElement("span");
+      summary.textContent = call.call_summary || "No summary recorded.";
+      const outcome = document.createElement("small");
+      outcome.textContent = `${call.customer_intent} · ${call.resolution_status}`;
+      button.append(heading, timestamp, summary, outcome);
+      list.append(button);
+    });
+    if (!selectedCallId || !result.some((call) => call.call_id === selectedCallId)) {
+      void openCallRecord(result[0].call_id);
+    }
+  } catch (error) {
+    console.error("Could not load call history.", error);
+    status.textContent = "Could not load call history.";
+    list.replaceChildren();
+    const failure = document.createElement("div");
+    failure.className = "queue-error";
+    failure.textContent = error instanceof Error ? error.message : "Call history is unavailable.";
+    list.append(failure);
+  }
+}
+
+async function openCallRecord(callId) {
+  const status = document.querySelector("#callHistoryStatus");
+  try {
+    const response = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
+      headers: getManagerHeaders()
+    });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `Call record returned ${response.status}.`);
+    selectedCallId = result.record.call_id;
+    document.querySelectorAll(".call-history-item").forEach((item) => {
+      item.classList.toggle("is-selected", item.dataset.callId === selectedCallId);
+    });
+    document.querySelector("#callHistoryDetail").hidden = false;
+    document.querySelector("#callHistoryTitle").textContent =
+      `${result.record.call_id} · ${formatCallTimestamp(result.record.started_at)}`;
+    document.querySelector("#callHistorySummary").textContent =
+      result.record.call_summary || "No summary recorded.";
+    document.querySelector("#callStructuredRecord").textContent =
+      JSON.stringify(result.record, null, 2);
+
+    const tools = document.querySelector("#callToolEvents");
+    tools.replaceChildren();
+    if (result.tool_events.length === 0) {
+      tools.textContent = "No tools were used.";
+    } else {
+      result.tool_events.forEach((tool) => {
+        const row = document.createElement("p");
+        const time = document.createElement("time");
+        time.dateTime = tool.timestamp;
+        time.textContent = formatCallTimestamp(tool.timestamp);
+        const name = document.createElement("strong");
+        name.textContent = tool.tool_name;
+        row.append(time, name);
+        tools.append(row);
+      });
+    }
+
+    const transcript = document.querySelector("#callTranscript");
+    transcript.replaceChildren();
+    if (result.transcript.length === 0) {
+      transcript.textContent = "No transcript was captured for this call.";
+    } else {
+      result.transcript.forEach((entry) => {
+        const row = document.createElement("article");
+        row.className = "call-transcript-entry";
+        const meta = document.createElement("div");
+        const speaker = document.createElement("strong");
+        speaker.textContent = entry.speaker;
+        const time = document.createElement("time");
+        time.dateTime = entry.timestamp;
+        time.textContent = formatCallTimestamp(entry.timestamp);
+        meta.append(speaker, time);
+        const text = document.createElement("p");
+        text.textContent = entry.text;
+        row.append(meta, text);
+        transcript.append(row);
+      });
+    }
+  } catch (error) {
+    console.error("Could not load the selected call record.", error);
+    status.textContent = error instanceof Error ? error.message : "Call record is unavailable.";
+  }
+}
+
+document.querySelector("#callHistoryList").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-call-id]");
+  if (button) void openCallRecord(button.dataset.callId);
+});
+document.querySelector("#refreshCallHistory").addEventListener("click", () => void loadCallHistory());
+
 const callButton = document.querySelector("#startCall");
 const callNote = document.querySelector("#callNote");
 let activeRoom;
@@ -544,9 +679,16 @@ async function loadHandoffs() {
       copy.className = "queue-item-copy";
       const reason = document.createElement("strong");
       reason.textContent = handoffReasonLabels[handoff.reason] || "Human support requested";
+      const customerAndOrder = document.createElement("small");
+      const orderDetails = [
+        handoff.order_id,
+        handoff.order_item,
+        handoff.order_status
+      ].filter(Boolean).join(" · ");
+      customerAndOrder.textContent = `Customer: ${handoff.customer_name || "Not verified"} · Order: ${orderDetails || "Not verified"}`;
       const summary = document.createElement("small");
       summary.textContent = `${handoff.summary} · Requested ${new Date(`${handoff.created_at}Z`).toLocaleTimeString()}`;
-      copy.append(reason, summary);
+      copy.append(reason, customerAndOrder, summary);
       const badge = document.createElement("span");
       badge.className = `queue-badge ${handoff.status}`;
       badge.textContent = handoff.status === "pending" ? "WAITING" : handoff.status.toUpperCase();
@@ -666,6 +808,7 @@ document.querySelector("#leaveSupportCall").addEventListener("click", () => {
 });
 window.setInterval(() => {
   if (window.location.hash === "#support") loadHandoffs();
+  if (window.location.hash === "#call-history") loadCallHistory();
 }, 8000);
 
 function setCallState(isConnected, message) {
@@ -702,6 +845,25 @@ function resetAgentTranscript() {
   agentTranscriptRows.clear();
   document.querySelector("#ariaTranscript").replaceChildren();
   document.querySelector("#ariaTranscriptPanel").hidden = true;
+}
+
+function resetCustomerHandoff() {
+  document.querySelector("#customerHandoffCard").hidden = true;
+  document.querySelector("#customerHandoffStatus").textContent = "";
+  document.querySelector("#customerHandoffReason").textContent = "";
+  document.querySelector("#customerHandoffSummary").textContent = "";
+}
+
+function renderCustomerHandoff(event) {
+  const card = document.querySelector("#customerHandoffCard");
+  card.hidden = false;
+  document.querySelector("#customerHandoffStatus").textContent = event.type === "connected"
+    ? "A representative has joined and is taking over."
+    : "A representative has been requested. Please stay on the call.";
+  document.querySelector("#customerHandoffReason").textContent =
+    handoffReasonLabels[event.reason] || "Human support requested";
+  document.querySelector("#customerHandoffSummary").textContent =
+    typeof event.summary === "string" ? event.summary : "Your concern has been shared with the support team.";
 }
 
 function renderAgentTranscription(segments, participant) {
@@ -771,6 +933,7 @@ callButton.addEventListener("click", async () => {
 
   try {
     resetAgentTranscript();
+    resetCustomerHandoff();
     setVoiceActivity(undefined);
     microphone = await createLocalAudioTrack({
       echoCancellation: true,
@@ -823,6 +986,13 @@ callButton.addEventListener("click", async () => {
       document.body.append(audio);
     });
     room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+      if (topic === "aria.handoff") {
+        const event = JSON.parse(new TextDecoder().decode(payload));
+        if (event.type === "requested" || event.type === "connected") {
+          renderCustomerHandoff(event);
+        }
+        return;
+      }
       if (topic !== "aria.call_end") return;
       const event = JSON.parse(new TextDecoder().decode(payload));
       if (event.type === "inactive") {

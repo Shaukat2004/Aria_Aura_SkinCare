@@ -6,7 +6,7 @@ import wave
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Response, status
@@ -16,6 +16,7 @@ from livekit.agents.utils import http_context
 from livekit.plugins import sarvam
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from call_history_store import get_call, initialize_call_history, list_calls
 from manager_store import (
     SESSION_TTL_SECONDS,
     authenticate_manager,
@@ -131,6 +132,7 @@ async def lifespan(_: FastAPI):
     )
     initialize_settings()
     initialize_order_data()
+    initialize_call_history()
     yield
 
 
@@ -361,8 +363,30 @@ def create_session(response: Response) -> dict[str, str]:
     return {"url": livekit_url, "token": token, "room": room_name}
 
 
+@app.get("/api/calls")
+def get_call_history(
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> list[dict[str, Any]]:
+    response.headers["Cache-Control"] = "no-store"
+    return list_calls()
+
+
+@app.get("/api/calls/{call_id}")
+def get_call_history_entry(
+    call_id: str,
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> dict[str, Any]:
+    call = get_call(call_id)
+    if call is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Call record not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return call
+
+
 @app.get("/api/handoffs")
-def get_handoffs(_: dict[str, int | str] = Depends(require_manager)) -> list[dict[str, str]]:
+def get_handoffs(_: dict[str, int | str] = Depends(require_manager)) -> list[dict[str, object]]:
     return list_handoffs()
 
 

@@ -17,6 +17,7 @@
         <div class="nav-label">WORKSPACE</div>
         <nav aria-label="Main navigation">
           <a class="nav-link active" href="#manager"><span class="nav-icon">◫</span> Overview</a>
+          <a class="nav-link" href="#call-history"><span class="nav-icon">◷</span> Call history</a>
           <a class="nav-link" href="#settings"><span class="nav-icon">◉</span> Aria settings</a>
           <a class="nav-link" href="#support"><span class="nav-icon">♧</span> Human support queue</a>
           <a class="nav-link" href="#managers"><span class="nav-icon">♙</span> Manager accounts</a>
@@ -55,7 +56,26 @@
           </div>
           <footer class="footer-note">Made with care for Aura Skincare <span>·</span> Aria prototype</footer>
         </section>
-
+        <section id="call-history" class="view">
+          <div class="page-title"><p class="eyebrow">CUSTOMER CONVERSATIONS</p><h1>Call history</h1><p class="subheading">Review transcripts, tools, and resolution details from completed calls.</p></div>
+          <div class="call-history-layout">
+            <article class="panel-card call-history-list-card">
+              <div class="panel-heading"><div><p class="eyebrow">PAST CALLS</p><h3>Recent conversations</h3></div><button class="button button-light" id="refreshCallHistory" type="button">Refresh</button></div>
+              <p id="callHistoryStatus" class="queue-status" role="status">Loading call history…</p>
+              <div id="callHistoryList" class="call-history-list"></div>
+            </article>
+            <article class="panel-card call-history-detail-card" id="callHistoryDetail" hidden>
+              <div class="panel-heading"><div><p class="eyebrow">CALL RECORD</p><h3 id="callHistoryTitle">Select a call</h3></div></div>
+              <p id="callHistorySummary" class="call-history-summary"></p>
+              <h4>Structured record</h4>
+              <pre id="callStructuredRecord" class="call-structured-record"></pre>
+              <h4>Tools used</h4>
+              <div id="callToolEvents" class="call-tool-events"></div>
+              <h4>Full transcript</h4>
+              <div id="callTranscript" class="call-transcript"></div>
+            </article>
+          </div>
+        </section>
         <section id="manager-login" class="view">
           <div class="login-panel">
             <a class="brand login-brand" href="#customer" aria-label="Aura Skincare customer experience"><span class="brand-mark">a</span><span><strong>aura</strong><small>SKINCARE SUPPORT</small></span></a>
@@ -100,6 +120,11 @@
                 <span class="voice-activity-pulse"></span>
                 <span id="voiceActivityLabel">Aria is listening</span>
               </div>
+              <section id="customerHandoffCard" class="customer-handoff" aria-live="polite" hidden>
+                <strong id="customerHandoffStatus"></strong>
+                <p><span>Reason</span><span id="customerHandoffReason"></span></p>
+                <p><span>Summary</span><span id="customerHandoffSummary"></span></p>
+              </section>
               <section id="ariaTranscriptPanel" class="aria-transcript" aria-label="Aria's live captions" aria-live="polite" aria-relevant="additions text" hidden>
                 <div class="transcript-heading"><span class="status-dot"></span><strong>Aria</strong><span>live captions</span></div>
                 <div id="ariaTranscript" class="transcript-lines"></div>
