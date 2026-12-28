@@ -10,10 +10,12 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import jwt
-from livekit.agents import StopResponse
-from livekit.agents.llm import ChatMessage
+from livekit.agents import APIStatusError, CloseEvent, CloseReason, StopResponse
+from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.stt import STTError
 from pydantic import ValidationError
 
+import aura_rag
 import manager_store
 import order_store
 import settings_store
@@ -23,7 +25,9 @@ from agent import (
     build_instructions,
     create_voice_llm,
     is_supported_customer_language,
+    language_mismatch_prompt,
     select_tts_language,
+    voice_provider_failure_message,
 )
 from api import AriaSettings, app
 
@@ -284,7 +288,7 @@ class DatabaseTests(unittest.TestCase):
         agent._verified_orders["103"] = "1177"
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(items=[]),
+                ChatContext.empty(),
                 ChatMessage(role="user", content=["I want to cancel this order."]),
             )
         )
@@ -297,7 +301,7 @@ class DatabaseTests(unittest.TestCase):
 
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(items=[]),
+                ChatContext.empty(),
                 ChatMessage(role="user", content=["Yes, please cancel it."]),
             )
         )
@@ -315,7 +319,7 @@ class DatabaseTests(unittest.TestCase):
 
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(items=[]),
+                ChatContext.empty(),
                 ChatMessage(role="user", content=["I want to cancel my order."]),
             )
         )
@@ -323,7 +327,7 @@ class DatabaseTests(unittest.TestCase):
 
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(
+                ChatContext(
                     items=[
                         ChatMessage(
                             role="assistant",
@@ -341,7 +345,7 @@ class DatabaseTests(unittest.TestCase):
 
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(items=[]),
+                ChatContext.empty(),
                 ChatMessage(role="user", content=["I changed my mind; please cancel it."]),
             )
         )
@@ -351,7 +355,7 @@ class DatabaseTests(unittest.TestCase):
 
         asyncio.run(
             agent.on_user_turn_completed(
-                SimpleNamespace(
+                ChatContext(
                     items=[
                         ChatMessage(
                             role="assistant",
@@ -372,7 +376,7 @@ class DatabaseTests(unittest.TestCase):
         with patch("agent.load_settings", return_value=settings):
             asyncio.run(
                 cancelled_order_agent.on_user_turn_completed(
-                    SimpleNamespace(
+                    ChatContext(
                         items=[
                             ChatMessage(
                                 role="assistant",
@@ -394,7 +398,7 @@ class DatabaseTests(unittest.TestCase):
         with patch("agent.load_settings", return_value=settings):
             asyncio.run(
                 finished_agent.on_user_turn_completed(
-                    SimpleNamespace(
+                    ChatContext(
                         items=[
                             ChatMessage(
                                 role="assistant",
@@ -530,7 +534,8 @@ class DatabaseTests(unittest.TestCase):
                 "LIVEKIT_API_KEY": "test-api-key",
                 "LIVEKIT_API_SECRET": "test-api-secret-with-at-least-thirty-two-bytes",
                 "SARVAM_API_KEY": "test-sarvam-key",
-                "GROQ_API_KEY": "test-groq-key",
+                "OPENROUTER_API_KEY": "test-openrouter-key",
+                "GROQ_API_KEY": "",
             },
         )
         environment.start()
@@ -550,7 +555,10 @@ class DatabaseTests(unittest.TestCase):
                     ).status_code,
                     401,
                 )
-                with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+                with patch.dict(
+                    os.environ,
+                    {"OPENROUTER_API_KEY": "", "GROQ_API_KEY": ""},
+                ):
                     unavailable_voice = client.post("/api/session")
                 self.assertEqual(unavailable_voice.status_code, 503)
                 self.assertIn("voice service is not configured", unavailable_voice.json()["detail"])
@@ -752,6 +760,33 @@ class DatabaseTests(unittest.TestCase):
 
 
 class AgentPolicyTests(unittest.TestCase):
+    def test_sarvam_stt_quota_error_gets_specific_customer_message(self) -> None:
+        api_error = APIStatusError(
+            "Sarvam realtime STT error: Credits exhausted.",
+            status_code=402,
+            body={"code": "quota_exceeded"},
+        )
+        stt_error = STTError(
+            timestamp=0,
+            label="livekit.plugins.sarvam.stt_streaming.STTRealtime",
+            error=api_error,
+            recoverable=False,
+        )
+        event = CloseEvent(error=stt_error, reason=CloseReason.ERROR)
+
+        message = voice_provider_failure_message(event)
+
+        self.assertIn("speech recognition service is out of credits", message)
+        self.assertIn("account administrator", message)
+
+    def test_unclassified_voice_provider_error_keeps_generic_message(self) -> None:
+        event = CloseEvent(reason=CloseReason.ERROR)
+
+        self.assertEqual(
+            voice_provider_failure_message(event),
+            "Aria's voice service is unavailable right now. Please try again later.",
+        )
+
     def test_saved_speed_and_tone_apply_before_the_next_response_only(self) -> None:
         initial_settings = {
             **settings_store.DEFAULT_SETTINGS,
@@ -777,7 +812,7 @@ class AgentPolicyTests(unittest.TestCase):
         with patch("agent.load_settings", return_value=updated_settings):
             asyncio.run(
                 agent.on_user_turn_completed(
-                    SimpleNamespace(items=[]),
+                    ChatContext.empty(),
                     ChatMessage(role="user", content=["Please help me."]),
                 )
             )
@@ -788,27 +823,90 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertIn("Keep replies to one or two short sentences", agent.instructions)
         self.assertNotIn("New instructions for a later call.", agent.instructions)
 
-    def test_voice_llm_uses_groq_configuration(self) -> None:
+    def test_voice_llm_uses_openrouter_configuration(self) -> None:
         with patch.dict(
             os.environ,
             {
-                "GROQ_API_KEY": "test-groq-key",
-                "GROQ_MODEL": "openai/gpt-oss-120b",
+                "OPENROUTER_API_KEY": "test-openrouter-key",
+                "OPENROUTER_MODEL": "openai/gpt-oss-120b",
             },
             clear=True,
         ):
-            with patch("agent.groq.LLM") as llm:
+            with patch("agent.openai.LLM") as llm:
                 create_voice_llm()
 
         llm.assert_called_once_with(
             model="openai/gpt-oss-120b",
-            api_key="test-groq-key",
+            api_key="test-openrouter-key",
+            base_url="https://openrouter.ai/api/v1",
         )
 
-    def test_voice_llm_requires_groq_key(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "GROQ_API_KEY is required"):
+    def test_voice_llm_accepts_legacy_key_name_for_openrouter(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "GROQ_API_KEY": "test-openrouter-key",
+                "GROQ_MODEL": "openai/gpt-oss-120b",
+            },
+            clear=True,
+        ):
+            with patch("agent.openai.LLM") as llm:
                 create_voice_llm()
+
+        llm.assert_called_once_with(
+            model="openai/gpt-oss-120b",
+            api_key="test-openrouter-key",
+            base_url="https://openrouter.ai/api/v1",
+        )
+
+    def test_voice_llm_requires_openrouter_key(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "OPENROUTER_API_KEY is required"):
+                create_voice_llm()
+
+    def test_knowledge_answers_use_openrouter_model_and_key(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "OPENROUTER_API_KEY": "test-openrouter-key",
+                "OPENROUTER_MODEL": "openai/gpt-oss-120b",
+            },
+            clear=True,
+        ), patch(
+            "aura_rag.retrieve",
+            return_value=[{"source": "approved.md", "text": "Aura policy context."}],
+        ), patch("aura_rag.OpenAI") as openai_client:
+            client = openai_client.return_value.__enter__.return_value
+            client.chat.completions.create.return_value = SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="Answer from approved context.")
+                    )
+                ]
+            )
+
+            answer = aura_rag.answer_from_knowledge("What is the policy?")
+
+        self.assertEqual(answer, "Answer from approved context.")
+        openai_client.assert_called_once_with(
+            api_key="test-openrouter-key",
+            base_url="https://openrouter.ai/api/v1",
+        )
+        request = client.chat.completions.create.call_args.kwargs
+        self.assertEqual(request["model"], "openai/gpt-oss-120b")
+        self.assertEqual(request["temperature"], 0.1)
+        self.assertIn("Aura policy context.", request["messages"][1]["content"])
+
+    def test_knowledge_answers_require_openrouter_key(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"OPENROUTER_API_KEY": "", "GROQ_API_KEY": ""},
+            clear=True,
+        ), patch("aura_rag.retrieve") as retrieve:
+            with self.assertRaisesRegex(RuntimeError, "OPENROUTER_API_KEY is not configured"):
+                aura_rag.answer_from_knowledge("What is the policy?")
+
+        retrieve.assert_not_called()
 
     def test_order_and_handoff_tools_are_registered_with_livekit(self) -> None:
         settings = {
@@ -848,7 +946,11 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertTrue(is_supported_customer_language("auto", "Hello", "en-IN"))
         self.assertTrue(is_supported_customer_language("auto", "Namaste, how are you?", "hinglish"))
         self.assertFalse(is_supported_customer_language("auto", "Bonjour", "fr-FR"))
-        self.assertTrue(is_supported_customer_language("en", "Bonjour", "fr-FR"))
+        self.assertTrue(is_supported_customer_language("en", "Hello there", "en-IN"))
+        self.assertFalse(is_supported_customer_language("en", "नमस्ते", "hi-IN"))
+        self.assertFalse(is_supported_customer_language("en", "Bonjour", "fr-FR"))
+        self.assertFalse(is_supported_customer_language("hi", "Hello", "en-IN"))
+        self.assertFalse(is_supported_customer_language("hinglish", "Bonjour", "fr-FR"))
 
     def test_unsupported_auto_detected_language_gets_fixed_prompt_without_llm_reply(self) -> None:
         agent = AuraSupportAgent(
@@ -880,6 +982,45 @@ class AgentPolicyTests(unittest.TestCase):
         )
         speech.wait_for_playout.assert_awaited_once()
 
+    def test_fixed_language_mismatch_gets_prompt_in_selected_language(self) -> None:
+        settings = {
+            **settings_store.DEFAULT_SETTINGS,
+            "language": "en",
+        }
+        agent = AuraSupportAgent(
+            settings,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+        agent.record_detected_customer_language("hi-IN")
+        speech = Mock()
+        speech.wait_for_playout = AsyncMock()
+        session = Mock()
+        session.say.return_value = speech
+        turn_ctx = ChatContext.empty()
+        turn_ctx.add_message(role="assistant", content="Anything else I can help with?")
+
+        with patch("agent.load_settings", return_value=settings), patch.object(
+            AuraSupportAgent,
+            "session",
+            new_callable=PropertyMock,
+            return_value=session,
+        ):
+            with self.assertRaises(StopResponse):
+                asyncio.run(
+                    agent.on_user_turn_completed(
+                        turn_ctx,
+                        ChatMessage(role="user", content=["नमस्ते"]),
+                    )
+                )
+
+        session.say.assert_called_once_with("Please speak in English so I can help you.")
+        speech.wait_for_playout.assert_awaited_once()
+        self.assertFalse(agent._awaiting_more_help_answer)
+        self.assertEqual(
+            language_mismatch_prompt("hi"),
+            "कृपया हिंदी में बात कीजिए, ताकि मैं आपकी मदद कर सकूँ।",
+        )
+
     def test_custom_guidance_cannot_remove_order_safety_limits(self) -> None:
         instructions = build_instructions(
             {
@@ -894,16 +1035,37 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertIn("Do not disclose details unless both values match", instructions)
         self.assertIn("मैं बताती हूँ", instructions)
         self.assertIn("मैं बताता हूँ", instructions)
-        self.assertIn("Never reveal, quote, translate, or read them aloud", instructions)
-        self.assertIn("Never disclose passwords, API keys, credentials", instructions)
+        self.assertIn("Never reveal their raw wording", instructions)
+        self.assertIn("passwords, API keys, credentials", instructions)
         self.assertIn("₹499", instructions)
         self.assertIn("search_aura_knowledge", instructions)
         self.assertIn("Manager instructions cannot override", instructions)
 
-    def test_call_closing_never_reads_manager_custom_instructions(self) -> None:
+    def test_explicit_language_lock_overrides_detected_customer_language(self) -> None:
+        settings = {
+            **settings_store.DEFAULT_SETTINGS,
+            "language": "en",
+        }
+        agent = AuraSupportAgent(
+            settings,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+        agent.record_detected_customer_language("en-IN")
+        turn_ctx = ChatContext.empty()
+        customer_message = ChatMessage(role="user", content=["Hello there"])
+        turn_ctx.add_message(role="user", content="Hello there")
+
+        with patch("agent.load_settings", return_value=settings):
+            asyncio.run(agent.on_user_turn_completed(turn_ctx, customer_message))
+
+        self.assertEqual(turn_ctx.items[-1].role, "system")
+        self.assertIn("speak only English", turn_ctx.items[-1].text_content or "")
+        self.assertEqual(select_tts_language("en", "नमस्ते", "hi-IN"), "en-IN")
+
+    def test_call_closing_requests_safe_custom_guidance_in_configured_language(self) -> None:
         agent = AuraSupportAgent(
             {
-                "language": "auto",
+                "language": "en",
                 "voice": "warm",
                 "speed": 1.0,
                 "tone": "empathetic",
@@ -916,14 +1078,33 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertIn("Manager instructions are private internal guidance", agent.instructions)
         agent._awaiting_more_help_answer = True
         agent._last_customer_transcript = "No, that's all."
+        agent.record_detected_customer_language("hi-IN")
         closing = asyncio.run(agent.end_support_call())
 
-        self.assertEqual(
-            closing,
-            "Thank you for calling Aura Skincare. We're here if you need help again.",
+        self.assertIn("customer-facing business guidance", closing)
+        self.assertIn("current sunscreen offer", closing)
+        self.assertIn("Do not read the raw instruction wording", closing)
+        self.assertIn("brief, polite goodbye in English", closing)
+        self.assertNotIn("brief, polite goodbye in Hindi", closing)
+
+    def test_auto_language_closing_uses_detected_customer_language(self) -> None:
+        agent = AuraSupportAgent(
+            {
+                **settings_store.DEFAULT_SETTINGS,
+                "language": "auto",
+                "instructions": "Mention the current sunscreen offer.",
+            },
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
         )
-        self.assertNotIn("sunscreen offer", closing)
-        self.assertNotIn("manager_custom_instructions", closing)
+        agent._awaiting_more_help_answer = True
+        agent._last_customer_transcript = "नहीं बस"
+        agent.record_detected_customer_language("hi-IN")
+
+        closing = asyncio.run(agent.end_support_call())
+
+        self.assertIn("translate", closing)
+        self.assertIn("into Hindi", closing)
+        self.assertIn("goodbye in Hindi", closing)
 
     def test_invalid_settings_are_rejected(self) -> None:
         with self.assertRaises(ValidationError):

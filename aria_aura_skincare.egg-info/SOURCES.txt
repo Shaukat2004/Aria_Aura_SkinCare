@@ -3,7 +3,10 @@ README.md
 agent.py
 api.py
 aura_rag.py
+call_history_store.py
 ingest.py
+llm_config.py
+manager_store.py
 mock_orders.json
 order_store.py
 policies.json

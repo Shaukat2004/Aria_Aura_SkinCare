@@ -22,6 +22,7 @@ from call_history_store import (
     initialize_call_history,
     list_calls,
 )
+from llm_config import get_openrouter_api_key
 from manager_store import (
     SESSION_TTL_SECONDS,
     authenticate_manager,
@@ -158,9 +159,10 @@ async def lifespan(_: FastAPI):
             "LIVEKIT_API_KEY",
             "LIVEKIT_API_SECRET",
             "SARVAM_API_KEY",
-            "GROQ_API_KEY",
         )
         missing = [name for name in required if not os.environ.get(name)]
+        if not get_openrouter_api_key():
+            missing.append("OPENROUTER_API_KEY")
         if missing:
             raise RuntimeError(f"Missing required production settings: {', '.join(missing)}")
     initialize_manager_store(
@@ -373,7 +375,7 @@ def create_session(response: Response) -> dict[str, str]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="LiveKit is not configured. Add the server credentials to .env.",
         )
-    if not os.environ.get("SARVAM_API_KEY") or not os.environ.get("GROQ_API_KEY"):
+    if not os.environ.get("SARVAM_API_KEY") or not get_openrouter_api_key():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Aria's voice service is not configured. Please contact support.",

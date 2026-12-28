@@ -4,12 +4,11 @@ Version: 0.1.0
 Summary: Aura Skincare voice support assistant
 Requires-Python: >=3.11
 Requires-Dist: fastapi<1,>=0.115
-Requires-Dist: livekit-agents[google,sarvam]<2,>=1.9.6
+Requires-Dist: livekit-agents[openai,sarvam]<2,>=1.9.6
 Requires-Dist: livekit-api<3,>=2.0.1
+Requires-Dist: openai<4,>=3.28
 Requires-Dist: python-dotenv<2,>=1.0
 Requires-Dist: uvicorn[standard]<1,>=0.30
-Requires-Dist: langchain<2,>=1.0
-Requires-Dist: langchain-groq<2,>=1.0
 Requires-Dist: qdrant-client<2,>=1.12
 Requires-Dist: sentence-transformers<6,>=3.3
 Requires-Dist: docling<3,>=2.0

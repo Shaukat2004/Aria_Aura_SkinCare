@@ -1,6 +1,9 @@
 agent
 api
 aura_rag
+call_history_store
 ingest
+llm_config
+manager_store
 order_store
 settings_store

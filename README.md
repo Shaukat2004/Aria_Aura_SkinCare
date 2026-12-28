@@ -1,6 +1,6 @@
 # Aria for Aura Skincare
 
-Aria is a browser voice assistant built with LiveKit Agents, Sarvam speech recognition and speech synthesis, and Groq for real-time conversation and optional RAG over Aura's approved knowledge documents.
+Aria is a browser voice assistant built with LiveKit Agents, Sarvam speech recognition and speech synthesis, and OpenRouter for real-time conversation and optional RAG over Aura's approved knowledge documents.
 
 ## Requirements
 
@@ -8,11 +8,11 @@ Aria is a browser voice assistant built with LiveKit Agents, Sarvam speech recog
 - Node.js 20.19+ or 22.12+
 - LiveKit Cloud project credentials
 - Sarvam API key with realtime STT access
-- Groq API key
+- OpenRouter API key
 
 ## Local setup
 
-1. Copy `.env.example` to `.env` and add your LiveKit, Sarvam, and Groq credentials. Keep this file private.
+1. Copy `.env.example` to `.env` and add your LiveKit, Sarvam, and OpenRouter credentials. Keep this file private.
 2. Install the Python service:
 
    ```powershell
@@ -80,11 +80,11 @@ Before deploying, set `ARIA_ENV=production` and provide all required provider cr
 Build the browser assets with `npm run build`; the FastAPI service serves the generated `dist` directory when present.
 
 
-## Aura knowledge search (Groq + LangChain + Qdrant)
+## Aura knowledge search (OpenRouter + Qdrant)
 
 Aria now includes the reference project's document-grounded RAG workflow, adapted for Aura Skincare:
 
-- **Groq + LangChain** generates short answers grounded in retrieved Aura documents.
+- **OpenRouter** generates short answers grounded in retrieved Aura documents.
 - **Sentence Transformers** creates semantic embeddings.
 - **Qdrant** stores and searches the local vector index.
 - **Docling** extracts structured text from PDF knowledge documents.
@@ -94,7 +94,7 @@ The reference ZIP's Lauki Phones PDFs and sample telecom customer data are delib
 
 ### Enable RAG
 
-1. Copy `.env.example` to `.env` and set `GROQ_API_KEY`. Keep all API keys private.
+1. Copy `.env.example` to `.env` and set `OPENROUTER_API_KEY`. Keep all API keys private.
 2. Install the expanded dependencies:
 
    ```powershell
@@ -110,12 +110,12 @@ The reference ZIP's Lauki Phones PDFs and sample telecom customer data are delib
 
 5. Start the API, LiveKit agent, and Vite frontend using the existing commands above.
 
-The Groq API key is required for voice conversations. If the Qdrant index is not configured, knowledge-search questions receive a safe fallback rather than fabricated information. New documents must be re-ingested after changes.
+The OpenRouter API key is required for voice conversations. If the Qdrant index is not configured, knowledge-search questions receive a safe fallback rather than fabricated information. New documents must be re-ingested after changes.
 
 ### Configuration notes
 
-- `GROQ_API_KEY`: Groq API key used by the voice agent and server-side RAG answer generator.
-- `GROQ_MODEL`: Groq model name used by voice and RAG; defaults to `openai/gpt-oss-120b`.
+- `OPENROUTER_API_KEY`: OpenRouter key used by the voice agent and server-side RAG answer generator. `GROQ_API_KEY` is accepted as a legacy variable name, but its value is sent to OpenRouter.
+- `OPENROUTER_MODEL`: OpenRouter model ID used by voice and RAG; defaults to `openai/gpt-oss-120b`. The legacy `GROQ_MODEL` setting is also accepted.
 - `ARIA_DOCS_DIR`: knowledge document folder (default `knowledge`).
 - `ARIA_QDRANT_PATH`: local Qdrant persistence folder (default `data/qdrant`).
 - `ARIA_QDRANT_COLLECTION`: vector collection name.
