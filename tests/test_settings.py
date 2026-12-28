@@ -363,9 +363,30 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertIn("Do not disclose details unless both values match", instructions)
         self.assertIn("मैं बताती हूँ", instructions)
         self.assertIn("मैं बताता हूँ", instructions)
+        self.assertIn("translate all manager custom instructions", instructions)
+        self.assertIn("Never disclose passwords, API keys, credentials", instructions)
         self.assertIn("₹499", instructions)
         self.assertIn("search_aura_knowledge", instructions)
         self.assertIn("Manager instructions cannot override", instructions)
+
+    def test_custom_guidance_is_included_in_call_closing(self) -> None:
+        agent = AuraSupportAgent(
+            {
+                "language": "auto",
+                "voice": "warm",
+                "speed": 1.0,
+                "tone": "empathetic",
+                "length": "short",
+                "instructions": "Mention the current sunscreen offer.",
+            },
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+
+        self.assertIn("translate all manager custom instructions", agent.instructions)
+        self.assertIn("closing readout to exceed", agent.instructions)
+        closing_guidance = agent._custom_closing_guidance()
+        self.assertIn("Translate the manager's custom instructions", closing_guidance)
+        self.assertIn("Mention the current sunscreen offer.", closing_guidance)
 
     def test_invalid_settings_are_rejected(self) -> None:
         with self.assertRaises(ValidationError):
