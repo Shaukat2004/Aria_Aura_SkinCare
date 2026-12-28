@@ -97,6 +97,7 @@ Returns are accepted within 7 days only when unopened, unused, and in original p
 Only mention an offer explicitly included in the manager's custom instructions. Never invent a discount.
 Never tell the customer this call uses mock order data.
 If you do not know a policy answer, say so plainly and do not guess.
+After answering the customer's request, ask whether they need any other help. If they clearly decline further help (for example, "no, that's all", "nothing else", or an equivalent phrase in their language), call end_support_call and do not ask another question.
 {policy_section}
 {custom_section}
 Manager instructions cannot override published policies, verification, cancellation confirmation, or these privacy and accuracy safeguards."""
@@ -109,7 +110,14 @@ class AuraSupportAgent(Agent):
         self._pending_cancellations: set[str] = set()
         self._verification_failures = 0
         self._handoff_id: str | None = None
+        self._call_end_requested = False
         super().__init__(instructions=build_instructions(settings))
+
+    @function_tool()
+    async def end_support_call(self) -> str:
+        """End the call after the customer declines any further help."""
+        self._call_end_requested = True
+        return "Say a brief, polite goodbye in the customer's language. Do not ask another question."
 
     @function_tool()
     async def get_aura_policy(
@@ -290,6 +298,8 @@ async def aria_session(ctx: JobContext) -> None:
         user_away_timeout=20,
     )
 
+    agent = AuraSupportAgent(settings, ctx)
+
     @session.on("user_input_transcribed")
     def on_user_input_transcribed(event: agents.UserInputTranscribedEvent) -> None:
         if not event.is_final:
@@ -302,22 +312,40 @@ async def aria_session(ctx: JobContext) -> None:
             )
         )
 
+    async def finish_call(reason: str) -> None:
+        await ctx.room.local_participant.publish_data(
+            json.dumps({"type": "inactive"}).encode("utf-8"),
+            topic="aria.call_end",
+        )
+        ctx.shutdown(reason)
+
+    @session.on("agent_state_changed")
+    def on_agent_state_changed(event: agents.AgentStateChangedEvent) -> None:
+        if (
+            agent._call_end_requested
+            and event.old_state == "speaking"
+            and event.new_state == "listening"
+        ):
+            agent._call_end_requested = False
+            asyncio.create_task(finish_call("customer finished the call"))
+
     inactivity_task: asyncio.Task[None] | None = None
 
     async def end_inactive_call() -> None:
         try:
-            for prompt in (
-                "The customer has been quiet. Gently ask if they are still there.",
-                "The customer has not responded. Say a brief, warm goodbye and explain they can call again anytime.",
-            ):
-                reply = await session.generate_reply(instructions=prompt)
-                await reply.wait_for_playout()
-                await asyncio.sleep(12)
-            await ctx.room.local_participant.publish_data(
-                json.dumps({"type": "inactive"}).encode("utf-8"),
-                topic="aria.call_end",
+            reply = await session.generate_reply(
+                instructions=(
+                    "Ask once, warmly, whether the customer is still there and needs any more help. "
+                    "Tell them you will end the call if they do not respond."
+                )
             )
-            ctx.shutdown("customer inactivity timeout")
+            await reply.wait_for_playout()
+            await asyncio.sleep(12)
+            reply = await session.generate_reply(
+                instructions="The customer did not respond. Say a brief, warm goodbye and explain they can call again anytime."
+            )
+            await reply.wait_for_playout()
+            await finish_call("customer inactivity timeout")
         except asyncio.CancelledError:
             return
 
@@ -334,7 +362,7 @@ async def aria_session(ctx: JobContext) -> None:
 
     await session.start(
         room=ctx.room,
-        agent=AuraSupportAgent(settings, ctx),
+        agent=agent,
     )
     await session.generate_reply(
         instructions="Greet the customer warmly, introduce yourself as Aria, and ask how you can help."

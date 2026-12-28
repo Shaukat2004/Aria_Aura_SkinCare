@@ -304,6 +304,7 @@ class AgentPolicyTests(unittest.TestCase):
                 "prepare_order_cancellation",
                 "confirm_order_cancellation",
                 "request_human_support",
+                "end_support_call",
             },
         )
 
