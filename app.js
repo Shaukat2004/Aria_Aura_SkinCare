@@ -236,7 +236,7 @@ document.querySelector("#resetSettings").addEventListener("click", () => {
   );
 });
 
-const protectedViews = new Set(["manager", "call-history", "settings", "support", "managers"]);
+const protectedViews = new Set(["manager", "call-history", "dataset", "settings", "support", "managers"]);
 let managerIdentity;
 let managerAuthReady = false;
 let selectedCallId;
@@ -274,8 +274,10 @@ function showView() {
   document.querySelector("#managerInitials").textContent = managerIdentity?.username?.slice(0, 2).toUpperCase() || "AM";
   document.querySelector("#managerLogout").hidden = publicView || !managerIdentity;
   document.querySelector(".save-bar").hidden = targetId !== "settings";
+  if (targetId === "manager") void loadDashboardSummary();
   if (targetId === "settings") void loadRemoteSettings();
   if (targetId === "call-history") void loadCallHistory();
+  if (targetId === "dataset") void loadDataset();
   if (targetId === "support") void loadHandoffs();
   if (targetId === "managers") void loadManagers();
 }
@@ -543,8 +545,9 @@ async function loadCallHistory() {
       list.append(button);
     });
     if (!selectedCallId || !result.some((call) => call.call_id === selectedCallId)) {
-      void openCallRecord(result[0].call_id);
+      selectedCallId = result[0].call_id;
     }
+    void openCallRecord(selectedCallId);
   } catch (error) {
     console.error("Could not load call history.", error);
     status.textContent = "Could not load call history.";
@@ -630,15 +633,442 @@ document.querySelector("#callHistoryList").addEventListener("click", (event) => 
 });
 document.querySelector("#refreshCallHistory").addEventListener("click", () => void loadCallHistory());
 
+const callReasonLabels = {
+  ORDER_INQUIRY: "Order inquiry",
+  CANCEL_ORDER: "Order cancellation",
+  HUMAN_SUPPORT: "Human support",
+  POLICY_QUESTION: "Policy question",
+  PRODUCT_OR_SERVICE_QUESTION: "Product or service question",
+  UNKNOWN: "Other / not captured"
+};
+
+function formatCallReason(reason) {
+  return callReasonLabels[reason] || reason.replaceAll("_", " ").toLowerCase();
+}
+
+async function loadDashboardSummary() {
+  const status = document.querySelector("#dashboardStatus");
+  status.textContent = "Loading call performance…";
+  try {
+    const response = await fetch("/api/dashboard/summary", { headers: getManagerHeaders() });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `Dashboard returned ${response.status}.`);
+
+    document.querySelector("#dashboardCallsHandled").textContent = result.calls_handled;
+    document.querySelector("#dashboardResolvedShare").textContent =
+      `${Number(result.resolved_share_percent).toFixed(1)}%`;
+    document.querySelector("#dashboardResolvedDetails").textContent =
+      `${result.resolved_calls} of ${result.calls_handled} calls resolved`;
+    document.querySelector("#dashboardFollowUpCount").textContent =
+      result.calls_needing_follow_up;
+
+    const reasons = document.querySelector("#dashboardTopReasons");
+    reasons.replaceChildren();
+    if (result.top_reasons.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "dashboard-followup-empty";
+      empty.textContent = "No call reasons recorded yet.";
+      reasons.append(empty);
+    } else {
+      result.top_reasons.forEach((reason) => {
+        const row = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = formatCallReason(reason.reason);
+        const count = document.createElement("strong");
+        count.textContent = reason.call_count;
+        row.append(label, count);
+        reasons.append(row);
+      });
+    }
+
+    const followUps = document.querySelector("#dashboardFollowUps");
+    followUps.replaceChildren();
+    if (result.follow_up_calls.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "dashboard-followup-empty";
+      empty.textContent = "No calls need follow-up.";
+      followUps.append(empty);
+    } else {
+      result.follow_up_calls.forEach((call) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "dashboard-followup-item";
+        button.dataset.callId = call.call_id;
+        const heading = document.createElement("strong");
+        heading.textContent = `${call.call_id} · ${call.resolution_status.replaceAll("_", " ")}`;
+        const reason = document.createElement("small");
+        reason.textContent = `${formatCallReason(call.customer_intent)} · ${formatCallTimestamp(call.started_at)}`;
+        const summary = document.createElement("small");
+        summary.textContent = call.call_summary || "No summary recorded.";
+        button.append(heading, reason, summary);
+        followUps.append(button);
+      });
+    }
+    status.textContent = `${result.calls_handled} completed call${result.calls_handled === 1 ? "" : "s"} · ${result.calls_needing_follow_up} needing follow-up.`;
+  } catch (error) {
+    console.error("Could not load manager dashboard metrics.", error);
+    status.textContent = error instanceof Error ? error.message : "Could not load call performance.";
+  }
+}
+
+document.querySelector("#refreshDashboard").addEventListener("click", () => void loadDashboardSummary());
+document.querySelector("#dashboardFollowUps").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-call-id]");
+  if (!button) return;
+  selectedCallId = button.dataset.callId;
+  window.location.hash = "#call-history";
+});
+
+let datasetOrders = [];
+let selectedOrderId;
+const datasetForm = document.querySelector("#datasetOrderForm");
+
+function datasetField(name) {
+  return datasetForm.elements.namedItem(name);
+}
+
+function resetDatasetEditor() {
+  datasetForm.reset();
+  selectedOrderId = undefined;
+  datasetField("order_id").readOnly = false;
+  document.querySelector("#datasetFormTitle").textContent = "Add an order";
+  document.querySelector("#saveDatasetOrder").textContent = "Add order";
+  document.querySelector("#cancelDatasetEdit").hidden = true;
+}
+
+function renderDatasetRows() {
+  const rows = document.querySelector("#datasetOrderRows");
+  rows.replaceChildren();
+  if (datasetOrders.length === 0) {
+    const row = document.createElement("tr");
+    const empty = document.createElement("td");
+    empty.colSpan = 7;
+    empty.className = "dataset-empty";
+    empty.textContent = "No orders in this dataset.";
+    row.append(empty);
+    rows.append(row);
+    return;
+  }
+
+  datasetOrders.forEach((order) => {
+    const row = document.createElement("tr");
+    const values = [
+      order.order_id,
+      `${order.customer_name} · ${order.phone_last4}`,
+      order.item,
+      new Intl.NumberFormat(undefined, { style: "currency", currency: "INR", maximumFractionDigits: 0 })
+        .format(order.value_rupees),
+      order.payment_method,
+      order.status
+    ];
+    values.forEach((value) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    });
+    const actions = document.createElement("td");
+    actions.className = "dataset-row-actions";
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "button button-light";
+    edit.dataset.action = "edit";
+    edit.dataset.orderId = order.order_id;
+    edit.textContent = "Edit";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button-danger";
+    remove.dataset.action = "delete";
+    remove.dataset.orderId = order.order_id;
+    remove.textContent = "Delete";
+    actions.append(edit, remove);
+    row.append(actions);
+    rows.append(row);
+  });
+}
+
+async function loadDataset() {
+  const status = document.querySelector("#datasetStatus");
+  try {
+    const response = await fetch("/api/orders", { headers: getManagerHeaders() });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `Dataset request returned ${response.status}.`);
+    datasetOrders = result;
+    renderDatasetRows();
+    status.textContent = `${result.length} order record${result.length === 1 ? "" : "s"} loaded.`;
+  } catch (error) {
+    console.error("Could not load the order dataset.", error);
+    status.textContent = error instanceof Error ? error.message : "Could not load the order dataset.";
+    datasetOrders = [];
+    renderDatasetRows();
+  }
+}
+
+function editDatasetOrder(orderId) {
+  const order = datasetOrders.find((candidate) => candidate.order_id === orderId);
+  if (!order) return;
+  selectedOrderId = order.order_id;
+  datasetField("order_id").value = order.order_id;
+  datasetField("order_id").readOnly = true;
+  datasetField("customer_name").value = order.customer_name;
+  datasetField("phone_last4").value = order.phone_last4;
+  datasetField("item").value = order.item;
+  datasetField("value_rupees").value = order.value_rupees;
+  datasetField("payment_method").value = order.payment_method;
+  datasetField("status").value = order.status;
+  datasetField("notes").value = order.notes;
+  datasetField("delivered_days_ago").value = order.delivered_days_ago ?? "";
+  document.querySelector("#datasetFormTitle").textContent = `Edit order ${order.order_id}`;
+  document.querySelector("#saveDatasetOrder").textContent = "Save changes";
+  document.querySelector("#cancelDatasetEdit").hidden = false;
+}
+
+function datasetFormPayload() {
+  return {
+    order_id: datasetField("order_id").value.trim(),
+    customer_name: datasetField("customer_name").value.trim(),
+    phone_last4: datasetField("phone_last4").value.trim(),
+    item: datasetField("item").value.trim(),
+    value_rupees: Number(datasetField("value_rupees").value),
+    payment_method: datasetField("payment_method").value,
+    status: datasetField("status").value,
+    notes: datasetField("notes").value.trim(),
+    delivered_days_ago: datasetField("delivered_days_ago").value === ""
+      ? null
+      : Number(datasetField("delivered_days_ago").value)
+  };
+}
+
+datasetForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!datasetForm.reportValidity()) return;
+  const submit = document.querySelector("#saveDatasetOrder");
+  const status = document.querySelector("#datasetStatus");
+  const payload = datasetFormPayload();
+  const editingId = selectedOrderId;
+  submit.disabled = true;
+  try {
+    const response = await fetch(
+      editingId ? `/api/orders/${encodeURIComponent(editingId)}` : "/api/orders",
+      {
+        method: editingId ? "PUT" : "POST",
+        headers: getManagerHeaders(),
+        body: JSON.stringify(editingId
+          ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "order_id"))
+          : payload)
+      }
+    );
+    const result = await response.json();
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    if (!response.ok) throw new Error(result.detail || `Could not save order (${response.status}).`);
+    resetDatasetEditor();
+    await loadDataset();
+    status.textContent = editingId ? `Order ${editingId} updated.` : `Order ${payload.order_id} added.`;
+  } catch (error) {
+    console.error("Could not save the order dataset record.", error);
+    status.textContent = error instanceof Error ? error.message : "Could not save the order.";
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+document.querySelector("#datasetOrderRows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const orderId = button.dataset.orderId;
+  if (button.dataset.action === "edit") {
+    editDatasetOrder(orderId);
+    return;
+  }
+  if (!window.confirm(`Delete order ${orderId} from the dataset?`)) return;
+  const status = document.querySelector("#datasetStatus");
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+      method: "DELETE",
+      headers: getManagerHeaders()
+    });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.detail || `Could not delete order (${response.status}).`);
+    }
+    if (selectedOrderId === orderId) resetDatasetEditor();
+    await loadDataset();
+    status.textContent = `Order ${orderId} deleted.`;
+  } catch (error) {
+    console.error("Could not delete the order dataset record.", error);
+    status.textContent = error instanceof Error ? error.message : "Could not delete the order.";
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#newDatasetOrder").addEventListener("click", resetDatasetEditor);
+document.querySelector("#cancelDatasetEdit").addEventListener("click", resetDatasetEditor);
+document.querySelector("#refreshDataset").addEventListener("click", () => void loadDataset());
+document.querySelector("#resetDataset").addEventListener("click", async (event) => {
+  if (!window.confirm("Replace the current dataset with the original default sample orders?")) return;
+  const button = event.currentTarget;
+  const status = document.querySelector("#datasetStatus");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/orders/reset", {
+      method: "POST",
+      headers: getManagerHeaders()
+    });
+    const result = await response.json();
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    if (!response.ok) throw new Error(result.detail || `Reset failed (${response.status}).`);
+    resetDatasetEditor();
+    await loadDataset();
+    status.textContent = `Restored ${result.length} default sample orders.`;
+  } catch (error) {
+    console.error("Could not reset the order dataset.", error);
+    status.textContent = error instanceof Error ? error.message : "Could not reset the dataset.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
 const callButton = document.querySelector("#startCall");
 const callNote = document.querySelector("#callNote");
 let activeRoom;
 let microphone;
 let connecting = false;
 let agentWaitTimer;
+let responseWaitTimer;
+let responsePending = false;
 let supportRoom;
 let supportMicrophone;
 let activeHandoffId;
+
+function withTimeout(promise, milliseconds, message) {
+  let timeoutId;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => {
+      const error = new Error(message);
+      error.name = "TimeoutError";
+      reject(error);
+    }, milliseconds);
+  });
+  return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timeoutId));
+}
+
+function createLocalMicrophone() {
+  let timedOut = false;
+  let timeoutId;
+  const trackPromise = createLocalAudioTrack({
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true
+  });
+  trackPromise.then((track) => {
+    if (timedOut) track.stop();
+  }, () => {});
+  const permissionTimeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      const error = new Error("Microphone permission timed out. Allow microphone access in your browser, then try again.");
+      error.name = "TimeoutError";
+      reject(error);
+    }, 20000);
+  });
+  return Promise.race([trackPromise, permissionTimeout]).finally(() => window.clearTimeout(timeoutId));
+}
+
+function microphoneErrorMessage(error) {
+  if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError" || error?.name === "SecurityError") {
+    return "Microphone access is blocked. Allow microphone access for this site in your browser settings, then try again.";
+  }
+  if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
+    return "No microphone was found. Connect a microphone and try again.";
+  }
+  if (error?.name === "NotReadableError" || error?.name === "TrackStartError") {
+    return "The microphone is unavailable or being used by another app. Check it and try again.";
+  }
+  return error instanceof Error
+    ? error.message
+    : "Could not access the microphone. Check its connection and browser permissions.";
+}
+
+function callErrorMessage(error) {
+  const message = error instanceof Error ? error.message : "";
+  if (error?.name === "NotAllowedError"
+    || error?.name === "PermissionDeniedError"
+    || error?.name === "SecurityError"
+    || error?.name === "NotFoundError"
+    || error?.name === "DevicesNotFoundError"
+    || error?.name === "NotReadableError"
+    || error?.name === "TrackStartError") {
+    return microphoneErrorMessage(error);
+  }
+  if (/livekit is not configured|voice service|speech service|voice provider/i.test(message)) {
+    return "Aria's voice service is unavailable right now. Please try again later.";
+  }
+  if (error?.name === "ConnectionError" || /signal connection|invalid api key/i.test(message)) {
+    return "Aria couldn't connect to the voice service. Please try again later.";
+  }
+  if (error?.name === "TimeoutError") return message;
+  if (error?.name === "TypeError" || /failed to fetch|networkerror/i.test(message)) {
+    return "Could not reach Aria's voice service. Check your connection and try again.";
+  }
+  return message || "Could not start the call. Please try again.";
+}
+
+function clearResponseWait() {
+  window.clearTimeout(responseWaitTimer);
+  responseWaitTimer = undefined;
+}
+
+function waitForAriaResponse(room) {
+  if (!responsePending || responseWaitTimer) return;
+  responseWaitTimer = window.setTimeout(() => {
+    responseWaitTimer = undefined;
+    if (activeRoom === room && responsePending) {
+      void endCall(
+        "Aria couldn't respond. The voice service may be unavailable; please try again later.",
+        true
+      );
+    }
+  }, 30000);
+}
+
+async function fetchWithTimeout(url, options, milliseconds, message) {
+  const controller = new AbortController();
+  let timeoutId;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => {
+      controller.abort();
+      const error = new Error(message);
+      error.name = "TimeoutError";
+      reject(error);
+    }, milliseconds);
+  });
+  try {
+    return await Promise.race([
+      fetch(url, { ...options, signal: controller.signal }),
+      timeout
+    ]);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
 
 const handoffReasonLabels = {
   damaged_delivery: "Damaged or defective delivery",
@@ -718,22 +1148,24 @@ async function joinSupportCall(handoffId) {
   let newMicrophone;
   let newRoom;
   try {
-    const response = await fetch(`/api/handoffs/${encodeURIComponent(handoffId)}/join`, {
-      method: "POST",
-      headers: getManagerHeaders()
-    });
-    const sessionInfo = await response.json();
+    const response = await fetchWithTimeout(
+      `/api/handoffs/${encodeURIComponent(handoffId)}/join`,
+      { method: "POST", headers: getManagerHeaders() },
+      10000,
+      "The support service did not respond. Please try again."
+    );
+    const sessionInfo = await withTimeout(
+      response.json(),
+      5000,
+      "The support service returned no response. Please try again."
+    );
     if (response.status === 401) {
       expireManagerSession();
       return;
     }
     if (!response.ok) throw new Error(sessionInfo.detail || "Could not join the support call.");
 
-    newMicrophone = await createLocalAudioTrack({
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true
-    });
+    newMicrophone = await createLocalMicrophone();
     newRoom = new Room({ adaptiveStream: true, dynacast: true });
     newRoom.on(RoomEvent.TrackSubscribed, (track) => {
       if (track.kind !== Track.Kind.Audio) return;
@@ -752,8 +1184,16 @@ async function joinSupportCall(handoffId) {
       document.querySelector("#supportQueueStatus").textContent = "The customer call disconnected.";
       document.querySelectorAll("audio[data-aria-audio]").forEach((audio) => audio.remove());
     });
-    await newRoom.connect(sessionInfo.url, sessionInfo.token);
-    await newRoom.localParticipant.publishTrack(newMicrophone);
+    await withTimeout(
+      newRoom.connect(sessionInfo.url, sessionInfo.token),
+      15000,
+      "Could not connect to the customer call. Check the support service and your network."
+    );
+    await withTimeout(
+      newRoom.localParticipant.publishTrack(newMicrophone),
+      15000,
+      "Could not connect your microphone to the customer call."
+    );
     supportRoom = newRoom;
     supportMicrophone = newMicrophone;
     activeHandoffId = handoffId;
@@ -764,7 +1204,7 @@ async function joinSupportCall(handoffId) {
     if (newMicrophone) newMicrophone.stop();
     if (newRoom) await newRoom.disconnect();
     console.error("Could not connect to the customer support call.", error);
-    status.textContent = error instanceof Error ? error.message : "Could not join the support call.";
+    status.textContent = callErrorMessage(error);
   }
 }
 
@@ -811,12 +1251,13 @@ window.setInterval(() => {
   if (window.location.hash === "#call-history") loadCallHistory();
 }, 8000);
 
-function setCallState(isConnected, message) {
+function setCallState(isConnected, message, isError = false) {
   callButton.textContent = isConnected ? "End call" : "Start a call";
   callButton.append(document.createTextNode(isConnected ? "" : " ↗"));
   callButton.dataset.connected = String(isConnected);
   callButton.disabled = false;
   callNote.textContent = message;
+  callNote.classList.toggle("is-error", isError);
   if (!isConnected) {
     setVoiceActivity(undefined);
     resetAgentTranscript();
@@ -892,9 +1333,14 @@ function renderAgentTranscription(segments, participant) {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
-async function endCall(message = "Your call has ended. Thank you for speaking with Aria.") {
+async function endCall(
+  message = "Your call has ended. Thank you for speaking with Aria.",
+  isError = false
+) {
   window.clearTimeout(agentWaitTimer);
   agentWaitTimer = undefined;
+  clearResponseWait();
+  responsePending = false;
   if (microphone) {
     microphone.stop();
     microphone = undefined;
@@ -902,10 +1348,14 @@ async function endCall(message = "Your call has ended. Thank you for speaking wi
   if (activeRoom) {
     const room = activeRoom;
     activeRoom = undefined;
-    await room.disconnect();
+    try {
+      await withTimeout(room.disconnect(), 5000, "Call cleanup timed out.");
+    } catch (error) {
+      console.error("Could not cleanly disconnect the voice call.", error);
+    }
   }
   document.querySelectorAll("audio[data-aria-audio]").forEach((audio) => audio.remove());
-  setCallState(false, message);
+  setCallState(false, message, isError);
 }
 
 callButton.addEventListener("click", async () => {
@@ -918,6 +1368,7 @@ callButton.addEventListener("click", async () => {
       } catch (error) {
         console.error("Could not enable Aria's audio playback.", error);
         callNote.textContent = "Could not enable Aria's audio. Check your browser sound settings and try again.";
+        callNote.classList.add("is-error");
       }
       return;
     }
@@ -930,18 +1381,26 @@ callButton.addEventListener("click", async () => {
   callButton.disabled = true;
   callButton.textContent = "Connecting…";
   callNote.textContent = "Please allow microphone access to speak with Aria.";
+  callNote.classList.remove("is-error");
+  clearResponseWait();
+  responsePending = false;
 
   try {
     resetAgentTranscript();
     resetCustomerHandoff();
     setVoiceActivity(undefined);
-    microphone = await createLocalAudioTrack({
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true
-    });
-    const response = await fetch("/api/session", { method: "POST" });
-    const sessionInfo = await response.json();
+    microphone = await createLocalMicrophone();
+    const response = await fetchWithTimeout(
+      "/api/session",
+      { method: "POST" },
+      10000,
+      "Aria's voice service did not respond. Please try again later."
+    );
+    const sessionInfo = await withTimeout(
+      response.json(),
+      5000,
+      "Aria's voice service returned no response. Please try again."
+    );
     if (!response.ok) throw new Error(sessionInfo.detail || "Could not start the voice service.");
 
     const room = new Room({ adaptiveStream: true, dynacast: true });
@@ -957,11 +1416,20 @@ callButton.addEventListener("click", async () => {
     });
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
       if (activeRoom !== room || !agentJoined) return;
-      if (speakers.some((speaker) => speaker.isAgent)) {
-        setVoiceActivity("agent-speaking");
-      } else if (speakers.some((speaker) => speaker.identity === room.localParticipant.identity)) {
+      const customerSpeaking = speakers.some(
+        (speaker) => speaker.identity === room.localParticipant.identity
+      );
+      const agentSpeaking = speakers.some((speaker) => speaker.isAgent);
+      if (customerSpeaking) {
+        responsePending = true;
+        clearResponseWait();
         setVoiceActivity("customer-speaking");
+      } else if (agentSpeaking) {
+        responsePending = false;
+        clearResponseWait();
+        setVoiceActivity("agent-speaking");
       } else {
+        waitForAriaResponse(room);
         setVoiceActivity("listening");
       }
     });
@@ -986,6 +1454,16 @@ callButton.addEventListener("click", async () => {
       document.body.append(audio);
     });
     room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+      if (topic === "aria.call_error") {
+        const event = JSON.parse(new TextDecoder().decode(payload));
+        void endCall(
+          typeof event.message === "string"
+            ? event.message
+            : "Aria's voice service is unavailable right now. Please try again later.",
+          true
+        );
+        return;
+      }
       if (topic === "aria.handoff") {
         const event = JSON.parse(new TextDecoder().decode(payload));
         if (event.type === "requested" || event.type === "connected") {
@@ -1003,25 +1481,42 @@ callButton.addEventListener("click", async () => {
       if (activeRoom === room) {
         window.clearTimeout(agentWaitTimer);
         agentWaitTimer = undefined;
+        clearResponseWait();
+        responsePending = false;
         activeRoom = undefined;
         if (microphone) {
           microphone.stop();
           microphone = undefined;
         }
-        setCallState(false, "The call disconnected. You can start another call whenever you're ready.");
+        setCallState(false, "The call disconnected. You can start another call whenever you're ready.", true);
       }
     });
-    await room.connect(sessionInfo.url, sessionInfo.token);
-    await room.localParticipant.publishTrack(microphone);
+    await withTimeout(
+      room.connect(sessionInfo.url, sessionInfo.token),
+      15000,
+      "Could not connect to Aria's call. Check your network and try again."
+    );
+    await withTimeout(
+      room.localParticipant.publishTrack(microphone),
+      15000,
+      "Could not connect your microphone to Aria's call. Check your microphone and network."
+    );
     connecting = false;
     callButton.dataset.connected = "true";
     callButton.textContent = "End call";
     callButton.disabled = false;
     callNote.textContent = "Connected. Waiting for Aria to join…";
     agentWaitTimer = window.setTimeout(() => {
-      if (activeRoom === room && room.remoteParticipants.size === 0) {
-        callNote.textContent = "Aria has not joined yet. Check the agent terminal and allow LiveKit traffic through your network firewall.";
-      }
+      if (activeRoom !== room || agentJoined) return;
+      callNote.textContent = "Aria's voice service is taking longer than expected to join. Checking the connection…";
+      agentWaitTimer = window.setTimeout(() => {
+        if (activeRoom === room && !agentJoined) {
+          void endCall(
+            "Aria's voice service could not connect. Please try again later or contact support.",
+            true
+          );
+        }
+      }, 10000);
     }, 10000);
     const agentParticipant = [...room.remoteParticipants.values()].find((participant) => participant.isAgent);
     if (agentParticipant) {
@@ -1034,7 +1529,7 @@ callButton.addEventListener("click", async () => {
     updateAudioPlaybackStatus();
   } catch (error) {
     console.error("Could not start the Aria voice call.", error);
-    await endCall(error instanceof Error ? error.message : "Could not start the call. Please try again.");
+    await endCall(callErrorMessage(error), true);
   } finally {
     connecting = false;
   }

@@ -18,6 +18,7 @@
         <nav aria-label="Main navigation">
           <a class="nav-link active" href="#manager"><span class="nav-icon">◫</span> Overview</a>
           <a class="nav-link" href="#call-history"><span class="nav-icon">◷</span> Call history</a>
+          <a class="nav-link" href="#dataset"><span class="nav-icon">▤</span> Order dataset</a>
           <a class="nav-link" href="#settings"><span class="nav-icon">◉</span> Aria settings</a>
           <a class="nav-link" href="#support"><span class="nav-icon">♧</span> Human support queue</a>
           <a class="nav-link" href="#managers"><span class="nav-icon">♙</span> Manager accounts</a>
@@ -50,6 +51,36 @@
             <article class="overview-card"><div class="card-icon peach">♫</div><p class="card-kicker">ARIA'S DELIVERY</p><h3><span id="overviewSpeed">1.0</span><small>× speed</small></h3><p id="overviewLength">Short and reassuring</p><a href="#settings">Tune her voice <span>→</span></a></article>
             <article class="overview-card"><div class="card-icon lavender">↗</div><p class="card-kicker">CALL BEHAVIOR</p><h3>Safety first</h3><p>Verify before discussing orders</p><a href="#settings">Review instructions <span>→</span></a></article>
           </div>
+          <section class="dashboard-analytics" aria-labelledby="dashboardAnalyticsTitle">
+            <div class="dashboard-summary-heading">
+              <div><p class="eyebrow">SERVICE OVERVIEW</p><h2 id="dashboardAnalyticsTitle">Call performance</h2></div>
+              <button class="button button-light" id="refreshDashboard" type="button">Refresh</button>
+            </div>
+            <p id="dashboardStatus" class="queue-status" role="status">Loading call performance…</p>
+            <div class="dashboard-metric-grid">
+              <article class="dashboard-metric-card">
+                <p class="eyebrow">CALLS HANDLED</p>
+                <strong class="dashboard-metric-value" id="dashboardCallsHandled">—</strong>
+                <small>Completed conversations</small>
+              </article>
+              <article class="dashboard-metric-card">
+                <p class="eyebrow">RESOLVED SHARE</p>
+                <strong class="dashboard-metric-value" id="dashboardResolvedShare">—</strong>
+                <small id="dashboardResolvedDetails">Resolved calls</small>
+              </article>
+              <article class="dashboard-metric-card">
+                <p class="eyebrow">TOP REASONS</p>
+                <ol id="dashboardTopReasons" class="dashboard-reason-list"></ol>
+              </article>
+              <article class="dashboard-metric-card dashboard-followup-card">
+                <div class="dashboard-followup-heading">
+                  <p class="eyebrow">CALLS NEEDING FOLLOW-UP</p>
+                  <strong class="dashboard-followup-count" id="dashboardFollowUpCount">—</strong>
+                </div>
+                <div id="dashboardFollowUps" class="dashboard-followup-list"></div>
+              </article>
+            </div>
+          </section>
           <div class="bottom-grid">
             <article class="panel-card next-card"><div class="panel-heading"><div><p class="eyebrow">WHAT'S NEXT</p><h3>One thoughtful step at a time</h3></div><span class="mini-spark">✳</span></div><div class="next-step"><span class="step-number">01</span><span><strong>Make Aria yours</strong><small>Set her language, voice, and response style.</small></span><a href="#settings" aria-label="Open Aria settings">→</a></div><div class="next-step muted-step"><span class="step-number">02</span><span><strong>Connect her voice</strong><small>LiveKit + your chosen real-time voice stack.</small></span><span class="lock">○</span></div><div class="next-step muted-step"><span class="step-number">03</span><span><strong>Try a customer call</strong><small>Test order verification and handoffs.</small></span><span class="lock">○</span></div></article>
             <article class="panel-card preview-card"><div class="panel-heading"><div><p class="eyebrow">CUSTOMER VIEW</p><h3>A gentle welcome</h3></div><a class="subtle-link" href="#customer">Open preview ↗</a></div><div class="mini-preview"><div class="preview-top"><span class="tiny-brand">a</span><span>AURA SKINCARE</span></div><div class="preview-center"><div class="aria-orb"><span>✳</span></div><p>Here when you need us.</p><small>Talk to Aria, our voice assistant.</small><a class="button button-dark preview-button" href="#customer">Start a call <span>↗</span></a></div></div></article>
@@ -73,6 +104,72 @@
               <div id="callToolEvents" class="call-tool-events"></div>
               <h4>Full transcript</h4>
               <div id="callTranscript" class="call-transcript"></div>
+            </article>
+          </div>
+        </section>
+        <section id="dataset" class="view">
+          <div class="page-title dataset-page-title">
+            <div>
+              <p class="eyebrow">MANAGER DATA</p>
+              <h1>Order dataset</h1>
+              <p class="subheading">Manage the sample orders Aria uses for customer support testing.</p>
+            </div>
+            <button class="button button-danger" id="resetDataset" type="button">Reset to default dataset</button>
+          </div>
+          <p id="datasetStatus" class="queue-status" role="status">Loading order dataset…</p>
+          <div class="dataset-layout">
+            <article class="panel-card dataset-list-card">
+              <div class="panel-heading">
+                <div><p class="eyebrow">SAMPLE ORDERS</p><h3>Dataset records</h3></div>
+                <div class="dataset-list-actions">
+                  <button class="button button-light" id="refreshDataset" type="button">Refresh</button>
+                  <button class="button button-dark" id="newDatasetOrder" type="button">Add order</button>
+                </div>
+              </div>
+              <div class="dataset-table-wrap">
+                <table class="dataset-table">
+                  <thead>
+                    <tr><th>Order</th><th>Customer / last 4</th><th>Item</th><th>Value</th><th>Payment</th><th>Status</th><th>Actions</th></tr>
+                  </thead>
+                  <tbody id="datasetOrderRows"></tbody>
+                </table>
+              </div>
+            </article>
+            <article class="panel-card dataset-editor-card">
+              <div class="panel-heading"><div><p class="eyebrow">ORDER DETAILS</p><h3 id="datasetFormTitle">Add an order</h3></div></div>
+              <form id="datasetOrderForm" class="dataset-order-form">
+                <label class="field-label" for="datasetOrderId">Order ID</label>
+                <input id="datasetOrderId" name="order_id" inputmode="numeric" pattern="[0-9]{1,32}" maxlength="32" required>
+                <label class="field-label" for="datasetCustomerName">Customer name</label>
+                <input id="datasetCustomerName" name="customer_name" maxlength="120" required>
+                <label class="field-label" for="datasetPhoneLast4">Phone last 4 digits</label>
+                <input id="datasetPhoneLast4" name="phone_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
+                <label class="field-label" for="datasetItem">Item</label>
+                <input id="datasetItem" name="item" maxlength="200" required>
+                <label class="field-label" for="datasetValue">Value (₹)</label>
+                <input id="datasetValue" name="value_rupees" type="number" min="0" max="1000000" step="1" required>
+                <label class="field-label" for="datasetPayment">Payment method</label>
+                <select id="datasetPayment" name="payment_method">
+                  <option value="Prepaid">Prepaid</option>
+                  <option value="Cash on Delivery">Cash on Delivery</option>
+                </select>
+                <label class="field-label" for="datasetOrderStatus">Order status</label>
+                <select id="datasetOrderStatus" name="status">
+                  <option value="Processing">Processing</option>
+                  <option value="Shipped">Shipped</option>
+                  <option value="Out for Delivery">Out for Delivery</option>
+                  <option value="Delivered">Delivered</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+                <label class="field-label" for="datasetNotes">Notes</label>
+                <textarea id="datasetNotes" name="notes" rows="3" maxlength="500"></textarea>
+                <label class="field-label" for="datasetDeliveredDays">Days since delivery (optional)</label>
+                <input id="datasetDeliveredDays" name="delivered_days_ago" type="number" min="0" max="36500" step="1">
+                <div class="dataset-form-actions">
+                  <button class="button button-dark" type="submit" id="saveDatasetOrder">Add order</button>
+                  <button class="button button-light" type="button" id="cancelDatasetEdit" hidden>Cancel edit</button>
+                </div>
+              </form>
             </article>
           </div>
         </section>
@@ -130,7 +227,7 @@
                 <div id="ariaTranscript" class="transcript-lines"></div>
               </section>
               <button class="button button-dark customer-start" id="startCall">Start a call <span>↗</span></button>
-              <p class="call-note" id="callNote">A voice call will begin here once Aria is connected.</p>
+              <p class="call-note" id="callNote" role="status" aria-live="polite">A voice call will begin here once Aria is connected.</p>
             </div>
             <div class="customer-footer">A little care goes a long way. <span>♡</span><a href="#manager-login">Manager sign in</a></div>
           </div>

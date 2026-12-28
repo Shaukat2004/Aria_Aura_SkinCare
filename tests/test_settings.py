@@ -80,6 +80,37 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(image_order["payment_method"], "Cash on Delivery")
         self.assertEqual(image_order["status"], "Processing")
 
+    def test_manager_dataset_crud_and_reset_restore_original_orders(self) -> None:
+        self.assertEqual(len(order_store.list_orders()), 6)
+        new_order = {
+            "order_id": "107",
+            "customer_name": "Test Customer",
+            "phone_last4": "9999",
+            "item": "Sample Cleanser",
+            "value_rupees": 300,
+            "payment_method": "Prepaid",
+            "status": "Processing",
+            "notes": "",
+            "delivered_days_ago": None,
+        }
+
+        order_store.create_order(new_order)
+        self.assertEqual(order_store.verify_order("107", "9999")["item"], "Sample Cleanser")
+
+        changes = {key: value for key, value in new_order.items() if key != "order_id"}
+        changes["status"] = "Shipped"
+        self.assertTrue(order_store.update_order("107", changes))
+        self.assertEqual(order_store.verify_order("107", "9999")["status"], "Shipped")
+        self.assertTrue(order_store.delete_order("107"))
+        self.assertIsNone(order_store.verify_order("107", "9999"))
+
+        self.assertTrue(order_store.delete_order("101"))
+        self.assertIsNone(order_store.verify_order("101", "4321"))
+        restored_orders = order_store.reset_order_data()
+        self.assertEqual(len(restored_orders), 6)
+        self.assertEqual(order_store.verify_order("101", "4321")["status"], "Out for Delivery")
+        self.assertIsNone(order_store.verify_order("107", "9999"))
+
     def test_agent_handoff_order_context_requires_successful_verification(self) -> None:
         order_store.initialize_order_data()
         agent = AuraSupportAgent(
@@ -157,6 +188,57 @@ class DatabaseTests(unittest.TestCase):
             "Call ended before a summary could be recorded.",
         )
         self.assertEqual(call_history_store.list_calls()[0]["call_id"], call_id)
+
+    def test_dashboard_summary_reports_resolution_reasons_and_follow_ups(self) -> None:
+        self.assertEqual(
+            call_history_store.get_dashboard_summary(),
+            {
+                "calls_handled": 0,
+                "resolved_calls": 0,
+                "resolved_share_percent": 0.0,
+                "top_reasons": [],
+                "calls_needing_follow_up": 0,
+                "follow_up_calls": [],
+            },
+        )
+
+        calls = {}
+        for room_name, intent_tool, resolution in (
+            ("resolved-cancellation", "confirm_order_cancellation", "RESOLVED"),
+            ("resolved-inquiry", "get_order_details", "RESOLVED"),
+            ("incomplete-support", "request_human_support", "INCOMPLETE"),
+            ("handed-off-support", "request_human_support", "HANDED_OFF"),
+        ):
+            call_id = call_history_store.create_call(
+                settings_store.DEFAULT_SETTINGS,
+                room_name,
+            )
+            calls[room_name] = call_id
+            call_history_store.record_tool_use(call_id, intent_tool, 1_767_000_000.0)
+            call_history_store.finish_call(call_id, resolution, f"{room_name} summary")
+
+        call_history_store.create_call(
+            settings_store.DEFAULT_SETTINGS,
+            "still-active",
+        )
+        summary = call_history_store.get_dashboard_summary()
+
+        self.assertEqual(summary["calls_handled"], 4)
+        self.assertEqual(summary["resolved_calls"], 2)
+        self.assertEqual(summary["resolved_share_percent"], 50.0)
+        self.assertEqual(
+            summary["top_reasons"],
+            [
+                {"reason": "HUMAN_SUPPORT", "call_count": 2},
+                {"reason": "CANCEL_ORDER", "call_count": 1},
+                {"reason": "ORDER_INQUIRY", "call_count": 1},
+            ],
+        )
+        self.assertEqual(summary["calls_needing_follow_up"], 2)
+        self.assertEqual(
+            {call["call_id"] for call in summary["follow_up_calls"]},
+            {calls["incomplete-support"], calls["handed-off-support"]},
+        )
 
     def test_existing_prefixed_order_ids_migrate_to_numeric_ids(self) -> None:
         order_store.initialize_order_data()
@@ -447,6 +529,8 @@ class DatabaseTests(unittest.TestCase):
                 "LIVEKIT_URL": "wss://test.livekit.cloud",
                 "LIVEKIT_API_KEY": "test-api-key",
                 "LIVEKIT_API_SECRET": "test-api-secret-with-at-least-thirty-two-bytes",
+                "SARVAM_API_KEY": "test-sarvam-key",
+                "GROQ_API_KEY": "test-groq-key",
             },
         )
         environment.start()
@@ -455,6 +539,9 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/handoffs").status_code, 401)
                 self.assertEqual(client.get("/api/calls").status_code, 401)
                 self.assertEqual(client.get(f"/api/calls/{call_id}").status_code, 401)
+                self.assertEqual(client.get("/api/dashboard/summary").status_code, 401)
+                self.assertEqual(client.get("/api/orders").status_code, 401)
+                self.assertEqual(client.post("/api/orders/reset").status_code, 401)
                 self.assertEqual(client.get("/api/settings").status_code, 401)
                 self.assertEqual(
                     client.post(
@@ -463,6 +550,10 @@ class DatabaseTests(unittest.TestCase):
                     ).status_code,
                     401,
                 )
+                with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+                    unavailable_voice = client.post("/api/session")
+                self.assertEqual(unavailable_voice.status_code, 503)
+                self.assertIn("voice service is not configured", unavailable_voice.json()["detail"])
                 session_response = client.post("/api/session")
                 self.assertEqual(session_response.status_code, 200)
                 login_response = client.post(
@@ -474,9 +565,45 @@ class DatabaseTests(unittest.TestCase):
                 )
                 self.assertEqual(login_response.status_code, 200)
                 self.assertIn("HttpOnly", login_response.headers["set-cookie"])
+                default_orders = client.get("/api/orders")
+                self.assertEqual(default_orders.status_code, 200)
+                self.assertEqual(len(default_orders.json()), 6)
+                created_order = {
+                    "order_id": "107",
+                    "customer_name": "Test Customer",
+                    "phone_last4": "9999",
+                    "item": "Sample Cleanser",
+                    "value_rupees": 300,
+                    "payment_method": "Prepaid",
+                    "status": "Processing",
+                    "notes": "",
+                    "delivered_days_ago": None,
+                }
+                self.assertEqual(
+                    client.post("/api/orders", json=created_order).status_code,
+                    201,
+                )
+                updated_order = {
+                    key: value for key, value in created_order.items() if key != "order_id"
+                }
+                updated_order["status"] = "Shipped"
+                self.assertEqual(
+                    client.put("/api/orders/107", json=updated_order).json()["status"],
+                    "Shipped",
+                )
+                self.assertEqual(client.delete("/api/orders/107").status_code, 204)
+                restored = client.post("/api/orders/reset")
+                self.assertEqual(restored.status_code, 200)
+                self.assertEqual(len(restored.json()), 6)
+                self.assertEqual(restored.json()[0]["order_id"], "101")
                 history_response = client.get("/api/calls")
                 self.assertEqual(history_response.status_code, 200)
                 self.assertEqual(history_response.json()[0]["call_id"], call_id)
+                dashboard_response = client.get("/api/dashboard/summary")
+                self.assertEqual(dashboard_response.status_code, 200)
+                self.assertEqual(dashboard_response.headers["cache-control"], "no-store")
+                self.assertEqual(dashboard_response.json()["calls_handled"], 1)
+                self.assertEqual(dashboard_response.json()["calls_needing_follow_up"], 1)
                 call_response = client.get(f"/api/calls/{call_id}")
                 self.assertEqual(call_response.status_code, 200)
                 self.assertEqual(

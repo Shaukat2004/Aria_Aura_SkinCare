@@ -17,6 +17,19 @@ HANDOFF_REASONS = {
     "out_of_policy",
 }
 
+def _insert_orders(connection: Any, orders: list[dict[str, Any]]) -> None:
+    connection.executemany(
+        """
+        INSERT INTO mock_orders
+            (order_id, customer_name, phone_last4, item, value_rupees,
+             payment_method, status, notes, delivered_days_ago)
+        VALUES
+            (:order_id, :customer_name, :phone_last4, :item, :value_rupees,
+             :payment_method, :status, :notes, :delivered_days_ago)
+        """,
+        orders,
+    )
+
 
 def initialize_order_data() -> None:
     orders = json.loads(ORDER_DATA_PATH.read_text(encoding="utf-8"))
@@ -33,6 +46,14 @@ def initialize_order_data() -> None:
                 status TEXT NOT NULL,
                 notes TEXT NOT NULL,
                 delivered_days_ago INTEGER
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS order_dataset_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             )
             """
         )
@@ -70,17 +91,90 @@ def initialize_order_data() -> None:
                     "DELETE FROM mock_orders WHERE order_id = ?",
                     (legacy_order_id,),
                 )
-        connection.executemany(
+        initialized = connection.execute(
+            "SELECT 1 FROM order_dataset_state WHERE key = 'initialized'"
+        ).fetchone()
+        if initialized is None:
+            existing_orders = connection.execute(
+                "SELECT COUNT(*) FROM mock_orders"
+            ).fetchone()[0]
+            if existing_orders == 0:
+                _insert_orders(connection, orders)
+            connection.execute(
+                "INSERT INTO order_dataset_state (key, value) VALUES ('initialized', '1')"
+            )
+
+
+def list_orders() -> list[dict[str, Any]]:
+    initialize_order_data()
+    with closing(connect_database()) as connection:
+        rows = connection.execute(
             """
-            INSERT OR IGNORE INTO mock_orders
-                (order_id, customer_name, phone_last4, item, value_rupees,
-                 payment_method, status, notes, delivered_days_ago)
-            VALUES
-                (:order_id, :customer_name, :phone_last4, :item, :value_rupees,
-                 :payment_method, :status, :notes, :delivered_days_ago)
+            SELECT order_id, customer_name, phone_last4, item, value_rupees,
+                   payment_method, status, notes, delivered_days_ago
+            FROM mock_orders
+            ORDER BY CAST(order_id AS INTEGER), order_id
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_order(order: dict[str, Any]) -> None:
+    initialize_order_data()
+    order_values = {**order, "order_id": normalize_order_id(str(order["order_id"]))}
+    with closing(connect_database()) as connection, connection:
+        _insert_orders(connection, [order_values])
+
+
+def update_order(order_id: str, changes: dict[str, Any]) -> bool:
+    initialize_order_data()
+    with closing(connect_database()) as connection, connection:
+        cursor = connection.execute(
+            """
+            UPDATE mock_orders
+            SET customer_name = ?, phone_last4 = ?, item = ?, value_rupees = ?,
+                payment_method = ?, status = ?, notes = ?, delivered_days_ago = ?
+            WHERE order_id = ?
             """,
-            orders,
+            (
+                changes["customer_name"],
+                changes["phone_last4"],
+                changes["item"],
+                changes["value_rupees"],
+                changes["payment_method"],
+                changes["status"],
+                changes["notes"],
+                changes["delivered_days_ago"],
+                normalize_order_id(order_id),
+            ),
         )
+    return cursor.rowcount > 0
+
+
+def delete_order(order_id: str) -> bool:
+    initialize_order_data()
+    with closing(connect_database()) as connection, connection:
+        cursor = connection.execute(
+            "DELETE FROM mock_orders WHERE order_id = ?",
+            (normalize_order_id(order_id),),
+        )
+    return cursor.rowcount > 0
+
+
+def reset_order_data() -> list[dict[str, Any]]:
+    orders = json.loads(ORDER_DATA_PATH.read_text(encoding="utf-8"))
+    initialize_order_data()
+    with closing(connect_database()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM mock_orders")
+        _insert_orders(connection, orders)
+        connection.execute(
+            """
+            INSERT INTO order_dataset_state (key, value) VALUES ('initialized', '1')
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """
+        )
+    return list_orders()
 
 
 def load_policies() -> dict[str, Any]:

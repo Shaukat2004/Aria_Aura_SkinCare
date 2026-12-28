@@ -14,9 +14,14 @@ from fastapi.staticfiles import StaticFiles
 from livekit import api as livekit_api
 from livekit.agents.utils import http_context
 from livekit.plugins import sarvam
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from call_history_store import get_call, initialize_call_history, list_calls
+from call_history_store import (
+    get_call,
+    get_dashboard_summary,
+    initialize_call_history,
+    list_calls,
+)
 from manager_store import (
     SESSION_TTL_SECONDS,
     authenticate_manager,
@@ -29,7 +34,18 @@ from manager_store import (
     revoke_manager_session,
     update_manager,
 )
-from order_store import claim_handoff, close_handoff, initialize_order_data, list_handoffs
+from order_store import (
+    claim_handoff,
+    close_handoff,
+    create_order,
+    delete_order,
+    initialize_order_data,
+    list_handoffs,
+    list_orders,
+    normalize_order_id,
+    reset_order_data,
+    update_order,
+)
 from settings_store import VOICE_SPEAKERS, initialize_settings, load_settings, save_settings
 
 load_dotenv()
@@ -97,6 +113,28 @@ class ManagerInfo(BaseModel):
 class ManagerSessionStatus(BaseModel):
     authenticated: bool
     manager: ManagerInfo | None = None
+
+
+class OrderFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_name: str = Field(min_length=1, max_length=120)
+    phone_last4: str = Field(pattern=r"^\d{4}$")
+    item: str = Field(min_length=1, max_length=200)
+    value_rupees: int = Field(ge=0, le=1_000_000)
+    payment_method: Literal["Prepaid", "Cash on Delivery"]
+    status: Literal["Processing", "Shipped", "Out for Delivery", "Delivered", "Cancelled"]
+    notes: str = Field(max_length=500)
+    delivered_days_ago: int | None = Field(default=None, ge=0, le=36500)
+
+    @field_validator("customer_name", "item", "notes", mode="before")
+    @classmethod
+    def trim_text_fields(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class OrderCreate(OrderFields):
+    order_id: str = Field(pattern=r"^\d{1,32}$")
 
 
 def require_manager(
@@ -335,6 +373,11 @@ def create_session(response: Response) -> dict[str, str]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="LiveKit is not configured. Add the server credentials to .env.",
         )
+    if not os.environ.get("SARVAM_API_KEY") or not os.environ.get("GROQ_API_KEY"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Aria's voice service is not configured. Please contact support.",
+        )
 
     room_name = f"aria-{uuid.uuid4().hex}"
     identity = f"customer-{uuid.uuid4().hex[:12]}"
@@ -363,6 +406,68 @@ def create_session(response: Response) -> dict[str, str]:
     return {"url": livekit_url, "token": token, "room": room_name}
 
 
+@app.get("/api/orders", response_model=list[OrderCreate])
+def get_order_dataset(
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> list[dict[str, Any]]:
+    response.headers["Cache-Control"] = "no-store"
+    return list_orders()
+
+
+@app.post("/api/orders", response_model=OrderCreate, status_code=status.HTTP_201_CREATED)
+def add_order(
+    order: OrderCreate,
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> OrderCreate:
+    try:
+        create_order(order.model_dump())
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Order {order.order_id} already exists.",
+        ) from error
+    response.headers["Cache-Control"] = "no-store"
+    return order
+
+
+@app.put("/api/orders/{order_id}", response_model=OrderCreate)
+def edit_order(
+    order_id: str,
+    changes: OrderFields,
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> OrderCreate:
+    normalized_id = normalize_order_id(order_id)
+    if not update_order(normalized_id, changes.model_dump()):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return OrderCreate(order_id=normalized_id, **changes.model_dump())
+
+
+@app.delete("/api/orders/{order_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_order(
+    order_id: str,
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> Response:
+    if not delete_order(order_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+    response.headers["Cache-Control"] = "no-store"
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
+
+
+@app.post("/api/orders/reset", response_model=list[OrderCreate])
+def restore_default_order_dataset(
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> list[dict[str, Any]]:
+    response.headers["Cache-Control"] = "no-store"
+    return reset_order_data()
+
+
 @app.get("/api/calls")
 def get_call_history(
     response: Response,
@@ -370,6 +475,15 @@ def get_call_history(
 ) -> list[dict[str, Any]]:
     response.headers["Cache-Control"] = "no-store"
     return list_calls()
+
+
+@app.get("/api/dashboard/summary")
+def get_manager_dashboard_summary(
+    response: Response,
+    _: dict[str, int | str] = Depends(require_manager),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return get_dashboard_summary()
 
 
 @app.get("/api/calls/{call_id}")

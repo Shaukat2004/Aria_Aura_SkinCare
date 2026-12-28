@@ -274,6 +274,61 @@ def list_calls() -> list[dict[str, Any]]:
     return calls
 
 
+def get_dashboard_summary() -> dict[str, Any]:
+    initialize_call_history()
+    with closing(connect_database()) as connection:
+        totals = connection.execute(
+            """
+            SELECT COUNT(*) AS calls_handled,
+                   COALESCE(SUM(CASE WHEN resolution_status = 'RESOLVED' THEN 1 ELSE 0 END), 0)
+                       AS resolved_calls
+            FROM call_history
+            WHERE ended_at IS NOT NULL
+            """
+        ).fetchone()
+        top_reasons = connection.execute(
+            """
+            SELECT customer_intent AS reason, COUNT(*) AS call_count
+            FROM call_history
+            WHERE ended_at IS NOT NULL AND customer_intent != 'UNKNOWN'
+            GROUP BY customer_intent
+            ORDER BY call_count DESC, reason
+            LIMIT 5
+            """
+        ).fetchall()
+        follow_up_calls = connection.execute(
+            """
+            SELECT call_id, customer_intent, resolution_status, started_at, call_summary
+            FROM call_history
+            WHERE ended_at IS NOT NULL
+              AND resolution_status IN ('INCOMPLETE', 'HANDED_OFF')
+            ORDER BY started_at DESC, id DESC
+            LIMIT 5
+            """
+        ).fetchall()
+        follow_up_count = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM call_history
+            WHERE ended_at IS NOT NULL
+              AND resolution_status IN ('INCOMPLETE', 'HANDED_OFF')
+            """
+        ).fetchone()[0]
+
+    calls_handled = int(totals["calls_handled"])
+    resolved_calls = int(totals["resolved_calls"])
+    return {
+        "calls_handled": calls_handled,
+        "resolved_calls": resolved_calls,
+        "resolved_share_percent": round(resolved_calls / calls_handled * 100, 1)
+        if calls_handled
+        else 0.0,
+        "top_reasons": [dict(row) for row in top_reasons],
+        "calls_needing_follow_up": int(follow_up_count),
+        "follow_up_calls": [dict(row) for row in follow_up_calls],
+    }
+
+
 def get_call(call_id: str) -> dict[str, Any] | None:
     initialize_call_history()
     with closing(connect_database()) as connection:

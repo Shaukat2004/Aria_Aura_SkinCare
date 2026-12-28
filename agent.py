@@ -647,6 +647,24 @@ async def aria_session(ctx: JobContext) -> None:
                     "Hinglish" if len(detected_languages) > 1 else next(iter(detected_languages)),
                 )
 
+    async def report_voice_provider_failure() -> None:
+        message = "Aria's voice service is unavailable right now. Please try again later."
+        try:
+            await ctx.room.local_participant.publish_data(
+                json.dumps({"type": "provider_error", "message": message}).encode("utf-8"),
+                topic="aria.call_error",
+            )
+            await asyncio.sleep(0.25)
+        except PublishDataError:
+            logging.exception("Could not notify the customer about a voice provider failure.")
+        finally:
+            ctx.shutdown("voice provider unavailable")
+
+    @session.on("close")
+    def on_session_closed(event: agents.CloseEvent) -> None:
+        if event.reason == agents.CloseReason.ERROR:
+            asyncio.create_task(report_voice_provider_failure())
+
     async def finalize_call(shutdown_reason: str) -> None:
         resolution_status = agent._call_resolution_status
         if resolution_status == "IN_PROGRESS":

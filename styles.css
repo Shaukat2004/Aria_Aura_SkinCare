@@ -252,3 +252,50 @@ body.public-view .customer-page{min-height:calc(100vh - 48px)}
 @keyframes voice-ring{0%{transform:scale(.82);opacity:.65}100%{transform:scale(1.55);opacity:0}}
 @keyframes voice-dot{from{transform:scale(.8);opacity:.65}to{transform:scale(1.25);opacity:1}}
 @media(prefers-reduced-motion:reduce){.customer-page.aria-speaking .customer-orb:before,.customer-page.aria-speaking .customer-orb:after,.voice-activity.is-agent-speaking .voice-activity-pulse{animation:none}.customer-orb{transition:none}}
+
+.dataset-page-title{display:flex;align-items:flex-end;justify-content:space-between;gap:14px}
+.dataset-layout{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(270px,.8fr);gap:14px;align-items:start}
+.dataset-list-card,.dataset-editor-card{min-width:0}
+.dataset-list-actions,.dataset-row-actions,.dataset-form-actions{display:flex;align-items:center;gap:7px}
+.dataset-list-actions .button,.dataset-row-actions .button,.dataset-row-actions .button-danger{min-height:31px;padding:0 10px;font-size:9px;white-space:nowrap}
+.dataset-table-wrap{max-width:100%;overflow:auto}
+.dataset-table{width:100%;min-width:760px;border-collapse:collapse;text-align:left}
+.dataset-table th,.dataset-table td{padding:10px 8px;border-top:1px solid #eff0eb;font-size:9px;vertical-align:middle}
+.dataset-table th{color:#879388;font-weight:600;white-space:nowrap}
+.dataset-table td{color:#59675d;max-width:210px;overflow-wrap:anywhere}
+.dataset-row-actions{white-space:nowrap}
+.dataset-empty{text-align:center;color:#929c93!important;padding:24px!important}
+.dataset-order-form{display:grid;gap:7px}
+.dataset-order-form input{width:100%;min-height:36px;border:1px solid #e5e9e2;border-radius:6px;padding:8px 10px;color:#445449;font-size:10px;outline:none}
+.dataset-order-form input:focus{border-color:#8ba78d;box-shadow:0 0 0 3px #eef4ed}
+.dataset-order-form input[readonly]{background:#f7f8f4;color:#849087}
+.dataset-order-form .field-label{margin:5px 0 0}
+.dataset-order-form textarea{font-size:10px}
+.dataset-form-actions{margin-top:7px}
+.call-note.is-error{color:#9b5147;font-weight:600}
+@media(max-width:1050px){.dataset-layout{grid-template-columns:minmax(0,1.3fr) minmax(250px,.8fr)}}
+@media(max-width:900px){.dataset-layout{grid-template-columns:1fr}}
+@media(max-width:510px){.dataset-page-title{align-items:flex-start;flex-direction:column}.dataset-page-title>.button{width:100%}.dataset-list-actions{flex-wrap:wrap;justify-content:flex-end}}
+.dashboard-analytics{margin:25px 0 18px}
+.dashboard-summary-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.dashboard-summary-heading .eyebrow{margin-bottom:5px}
+.dashboard-summary-heading h2{font:500 19px "Playfair Display",serif;margin:0}
+.dashboard-metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.dashboard-metric-card{min-width:0;padding:15px;background:#fff;border:1px solid #eeeeea;border-radius:10px}
+.dashboard-metric-card>.eyebrow,.dashboard-followup-heading .eyebrow{margin:0 0 8px;font-size:8px}
+.dashboard-metric-value{display:block;color:#2c4035;font:500 28px "Playfair Display",serif}
+.dashboard-metric-card>small{display:block;margin-top:3px;color:#929c93;font-size:9px}
+.dashboard-reason-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.dashboard-reason-list li{display:flex;justify-content:space-between;gap:10px;color:#66736a;font-size:9px}
+.dashboard-reason-list li strong{color:#4d6052}
+.dashboard-followup-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.dashboard-followup-heading .eyebrow{margin-top:5px}
+.dashboard-followup-count{color:#9b6b49;font-size:13px}
+.dashboard-followup-list{display:grid;gap:6px;max-height:160px;overflow:auto}
+.dashboard-followup-item{display:grid;gap:3px;width:100%;padding:8px;border:1px solid #edf0e9;border-radius:7px;background:#fbfcf9;text-align:left;cursor:pointer}
+.dashboard-followup-item:hover{border-color:#bfd0bc;background:#f4f8f1}
+.dashboard-followup-item strong{font-size:9px;color:#4d6052}
+.dashboard-followup-item small{font-size:8px;color:#929c93;line-height:1.45}
+.dashboard-followup-empty{margin:0;color:#929c93;font-size:9px}
+@media(max-width:1050px){.dashboard-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:510px){.dashboard-metric-grid{grid-template-columns:1fr}}
