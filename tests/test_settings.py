@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import jwt
+from livekit.agents.llm import ChatMessage
 from pydantic import ValidationError
 
 import manager_store
@@ -64,6 +65,11 @@ class DatabaseTests(unittest.TestCase):
         order = order_store.verify_order("101", "4321")
         self.assertEqual(order["status"], "Out for Delivery")
         self.assertEqual(order["notes"], "BlueDart BD-982103. Expected by 6 PM today.")
+        image_order = order_store.verify_order("ORD-103", "1177")
+        self.assertEqual(image_order["item"], "Green Tea Face Wash + Toner")
+        self.assertEqual(image_order["value_rupees"], 850)
+        self.assertEqual(image_order["payment_method"], "Cash on Delivery")
+        self.assertEqual(image_order["status"], "Processing")
 
     def test_existing_prefixed_order_ids_migrate_to_numeric_ids(self) -> None:
         order_store.initialize_order_data()
@@ -99,6 +105,139 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(order_store.is_explicit_cancellation_confirmation("हाँ"))
         self.assertFalse(order_store.is_explicit_cancellation_confirmation("No, not now."))
         self.assertFalse(order_store.is_explicit_cancellation_confirmation("Maybe later."))
+
+    def test_agent_requires_a_new_actual_affirmative_transcript_to_cancel(self) -> None:
+        order_store.initialize_order_data()
+        agent = AuraSupportAgent(
+            settings_store.DEFAULT_SETTINGS,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+        agent._verified_orders["103"] = "1177"
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(items=[]),
+                ChatMessage(role="user", content=["I want to cancel this order."]),
+            )
+        )
+
+        prepared = asyncio.run(agent.prepare_order_cancellation("ORD-103"))
+        premature = asyncio.run(agent.confirm_order_cancellation("ORD-103"))
+        self.assertIn("ask a clear yes-or-no confirmation", prepared)
+        self.assertIn("has not answered", premature)
+        self.assertEqual(order_store.verify_order("ORD-103", "1177")["status"], "Processing")
+
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(items=[]),
+                ChatMessage(role="user", content=["Yes, please cancel it."]),
+            )
+        )
+        confirmed = asyncio.run(agent.confirm_order_cancellation("ORD-103"))
+        self.assertIn("now canceled", confirmed)
+        self.assertEqual(order_store.verify_order("ORD-103", "1177")["status"], "Cancelled")
+
+    def test_customer_can_decline_then_restart_cancellation_with_fresh_confirmation(self) -> None:
+        order_store.initialize_order_data()
+        agent = AuraSupportAgent(
+            settings_store.DEFAULT_SETTINGS,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+        agent._verified_orders["103"] = "1177"
+
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(items=[]),
+                ChatMessage(role="user", content=["I want to cancel my order."]),
+            )
+        )
+        asyncio.run(agent.prepare_order_cancellation("ORD-103"))
+
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(
+                    items=[
+                        ChatMessage(
+                            role="assistant",
+                            content=["Would you like me to cancel the order?"],
+                        )
+                    ]
+                ),
+                ChatMessage(role="user", content=["No."]),
+            )
+        )
+        declined = asyncio.run(agent.confirm_order_cancellation("ORD-103"))
+        self.assertIn("not an explicit yes", declined)
+        self.assertEqual(order_store.verify_order("ORD-103", "1177")["status"], "Processing")
+        self.assertFalse(agent._call_end_requested)
+
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(items=[]),
+                ChatMessage(role="user", content=["I changed my mind; please cancel it."]),
+            )
+        )
+        asyncio.run(agent.prepare_order_cancellation("ORD-103"))
+        premature = asyncio.run(agent.confirm_order_cancellation("ORD-103"))
+        self.assertIn("has not answered", premature)
+
+        asyncio.run(
+            agent.on_user_turn_completed(
+                SimpleNamespace(
+                    items=[
+                        ChatMessage(
+                            role="assistant",
+                            content=["Should I cancel the order now?"],
+                        )
+                    ]
+                ),
+                ChatMessage(role="user", content=["Yes, please cancel it."]),
+            )
+        )
+        confirmed = asyncio.run(agent.confirm_order_cancellation("ORD-103"))
+        self.assertIn("now canceled", confirmed)
+
+    def test_no_to_cancellation_does_not_end_call_but_no_to_help_offer_does(self) -> None:
+        settings = settings_store.DEFAULT_SETTINGS
+        job_context = SimpleNamespace(room=SimpleNamespace(name="test-room"))
+        cancelled_order_agent = AuraSupportAgent(settings, job_context)
+        with patch("agent.load_settings", return_value=settings):
+            asyncio.run(
+                cancelled_order_agent.on_user_turn_completed(
+                    SimpleNamespace(
+                        items=[
+                            ChatMessage(
+                                role="assistant",
+                                content=[
+                                    "Would you like me to cancel this order? "
+                                    "Anything else I can help with?"
+                                ],
+                            )
+                        ]
+                    ),
+                    ChatMessage(role="user", content=["No."]),
+                )
+            )
+        response = asyncio.run(cancelled_order_agent.end_support_call())
+        self.assertIn("Do not end the call", response)
+        self.assertFalse(cancelled_order_agent._call_end_requested)
+
+        finished_agent = AuraSupportAgent(settings, job_context)
+        with patch("agent.load_settings", return_value=settings):
+            asyncio.run(
+                finished_agent.on_user_turn_completed(
+                    SimpleNamespace(
+                        items=[
+                            ChatMessage(
+                                role="assistant",
+                                content=["Can I help you with anything else?"],
+                            )
+                        ]
+                    ),
+                    ChatMessage(role="user", content=["No, that's all."]),
+                )
+            )
+        asyncio.run(finished_agent.end_support_call())
+        self.assertTrue(finished_agent._call_end_requested)
 
     def test_human_handoff_moves_through_livekit_queue_states(self) -> None:
         handoff_id = order_store.create_handoff(
@@ -318,7 +457,12 @@ class AgentPolicyTests(unittest.TestCase):
         )
 
         with patch("agent.load_settings", return_value=updated_settings):
-            asyncio.run(agent.on_user_turn_completed(None, None))
+            asyncio.run(
+                agent.on_user_turn_completed(
+                    SimpleNamespace(items=[]),
+                    ChatMessage(role="user", content=["Please help me."]),
+                )
+            )
 
         tts_service.update_options.assert_called_once_with(pace=1.2)
         self.assertIn("Use a calm, professional tone", agent.instructions)

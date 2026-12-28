@@ -77,8 +77,11 @@ def load_policies() -> dict[str, Any]:
     return json.loads(POLICIES_PATH.read_text(encoding="utf-8"))
 
 
-def _clean_order_id(order_id: str) -> str:
-    return order_id.strip().upper()
+def normalize_order_id(order_id: str) -> str:
+    normalized = order_id.strip().upper()
+    if normalized.startswith("ORD-") and normalized[4:].isdigit():
+        return normalized[4:]
+    return normalized
 
 
 def _valid_phone_last4(phone_last4: str) -> bool:
@@ -99,7 +102,7 @@ def verify_order(order_id: str, phone_last4: str) -> dict[str, Any] | None:
             FROM mock_orders
             WHERE order_id = ? AND phone_last4 = ?
             """,
-            (_clean_order_id(order_id), digits),
+            (normalize_order_id(order_id), digits),
         ).fetchone()
     return dict(row) if row is not None else None
 
@@ -117,7 +120,7 @@ def cancel_verified_order(order_id: str, phone_last4: str) -> dict[str, Any]:
             FROM mock_orders
             WHERE order_id = ? AND phone_last4 = ?
             """,
-            (_clean_order_id(order_id), digits),
+            (normalize_order_id(order_id), digits),
         ).fetchone()
         if row is None:
             return {"ok": False, "reason": "verification_failed"}
