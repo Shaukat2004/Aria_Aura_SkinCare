@@ -57,6 +57,7 @@ On a new development database, use the demo manager account:
 - Password: `AuraDemo2026!`
 
 Managers can create, update, and delete other manager accounts. Passwords must be at least 12 characters. A manager cannot modify or delete their own account, and the last manager cannot be deleted.
+The Voice & delivery settings provide voice, speed, and tone previews using the current selections; previews do not save or apply settings.
 
 ## Configuration and call behavior
 

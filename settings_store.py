@@ -18,6 +18,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "instructions": "",
 }
 
+VOICE_SPEAKERS = {
+    "warm": "suhani",
+    "bright": "simran",
+    "calm": "ishita",
+    "clear": "shreya",
+}
+
 DATABASE_PATH = Path(os.environ.get("ARIA_DATABASE_PATH", "data/aria.db"))
 
 

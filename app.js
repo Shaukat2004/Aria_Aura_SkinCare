@@ -28,7 +28,8 @@ const elements = {
   speedOutput: document.querySelector("#speedOutput"),
   previewDescription: document.querySelector("#previewDescription"),
   previewLanguage: document.querySelector("#previewLanguage"),
-  saveStatus: document.querySelector("#saveStatus")
+  saveStatus: document.querySelector("#saveStatus"),
+  settingsPreviewAudio: document.querySelector("#settingsPreviewAudio")
 };
 
 function readSettings() {
@@ -126,6 +127,64 @@ renderSettings(isValid(savedSettings) ? savedSettings : { ...defaults });
 
 document.querySelector("#saveSettings").addEventListener("click", () => {
   void persistSettings(currentFormSettings(), "Settings saved. They will apply to the next call.");
+});
+
+let settingsPreviewUrl;
+
+async function previewSetting(type) {
+  const status = document.querySelector(`#${type}PreviewStatus`);
+  const buttons = [...document.querySelectorAll("[data-preview-type]")];
+  buttons.forEach((previewButton) => {
+    previewButton.disabled = true;
+  });
+  status.textContent = "Preparing preview…";
+  elements.settingsPreviewAudio.pause();
+  elements.settingsPreviewAudio.removeAttribute("src");
+  elements.settingsPreviewAudio.load();
+  if (settingsPreviewUrl) URL.revokeObjectURL(settingsPreviewUrl);
+
+  try {
+    const response = await fetch(`/api/settings/preview?type=${encodeURIComponent(type)}`, {
+      method: "POST",
+      headers: getManagerHeaders(),
+      body: JSON.stringify(currentFormSettings())
+    });
+    if (response.status === 401) {
+      expireManagerSession();
+      return;
+    }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || `Preview service returned ${response.status}.`);
+    }
+
+    settingsPreviewUrl = URL.createObjectURL(await response.blob());
+    elements.settingsPreviewAudio.src = settingsPreviewUrl;
+    elements.settingsPreviewAudio.hidden = false;
+    try {
+      await elements.settingsPreviewAudio.play();
+      status.textContent = "Playing preview…";
+      elements.settingsPreviewAudio.addEventListener("ended", () => {
+        status.textContent = "Preview finished.";
+      }, { once: true });
+    } catch (error) {
+      if (error.name !== "NotAllowedError") throw error;
+      status.textContent = "Preview ready. Press play below.";
+    }
+  } catch (error) {
+    console.error("Could not create the Aria voice preview.", error);
+    status.textContent = error.message || "Could not create preview.";
+  } finally {
+    buttons.forEach((previewButton) => {
+      previewButton.disabled = false;
+    });
+  }
+}
+
+document.querySelectorAll("[data-preview-type]").forEach((button) => {
+  button.addEventListener("click", () => {
+    void previewSetting(button.dataset.previewType);
+  });
 });
 
 async function persistSettings(settings, successMessage) {

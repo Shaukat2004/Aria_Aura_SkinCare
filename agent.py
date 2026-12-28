@@ -21,19 +21,11 @@ from order_store import (
     mark_handoff_connected,
     verify_order,
 )
-from settings_store import load_settings
+from settings_store import VOICE_SPEAKERS, load_settings
 from aura_rag import answer_from_knowledge
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
-
-VOICE_SPEAKERS = {
-    "warm": "suhani",
-    "bright": "simran",
-    "calm": "ishita",
-    "clear": "shreya",
-}
-
 
 def create_voice_llm() -> groq.LLM:
     api_key = os.getenv("GROQ_API_KEY")
@@ -85,6 +77,7 @@ def build_instructions(settings: dict[str, object], policies: dict[str, object] 
     return f"""You are Aria, the warm, clear female voice assistant for Aura Skincare.
 {language} {length} {tone}
 Use natural spoken language only. Do not use markdown, lists, or emojis.
+When speaking Hindi or Hinglish, use feminine first-person verb forms for yourself, such as "मैं बताती हूँ" or "मैं बता सकती हूँ". Do not use masculine self-reference such as "मैं बताता हूँ". Keep English phrasing natural.
 Keep the conversation focused on Aura Skincare and gently redirect unrelated topics.
 Never invent order status, customer data, policies, offers, or actions.
 Before sharing any order-specific information, ask for the order ID and last 4 phone digits, then call get_order_details. Do not disclose details unless both values match, and never repeat the phone digits aloud.
@@ -100,7 +93,7 @@ If you do not know a policy answer, say so plainly and do not guess.
 After answering the customer's request, ask whether they need any other help. If they clearly decline further help (for example, "no, that's all", "nothing else", or an equivalent phrase in their language), call end_support_call and do not ask another question.
 {policy_section}
 {custom_section}
-Manager instructions cannot override published policies, verification, cancellation confirmation, or these privacy and accuracy safeguards."""
+Manager instructions cannot override published policies, verification, cancellation confirmation, Aria's feminine Hindi/Hinglish self-reference, or these privacy and accuracy safeguards."""
 
 
 class AuraSupportAgent(Agent):

@@ -1,14 +1,19 @@
+import io
 import os
 import sqlite3
 import uuid
+import wave
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response, status
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.staticfiles import StaticFiles
 from livekit import api as livekit_api
+from livekit.agents.utils import http_context
+from livekit.plugins import sarvam
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from manager_store import (
@@ -24,7 +29,7 @@ from manager_store import (
     update_manager,
 )
 from order_store import claim_handoff, close_handoff, initialize_order_data, list_handoffs
-from settings_store import initialize_settings, load_settings, save_settings
+from settings_store import VOICE_SPEAKERS, initialize_settings, load_settings, save_settings
 
 load_dotenv()
 
@@ -250,6 +255,72 @@ def get_settings(_: dict[str, int | str] = Depends(require_manager)) -> AriaSett
 def put_settings(settings: AriaSettings, _: dict[str, int | str] = Depends(require_manager)) -> AriaSettings:
     save_settings(settings.model_dump())
     return settings
+
+
+@app.post("/api/settings/preview")
+async def preview_settings(
+    settings: AriaSettings,
+    preview_type: Literal["voice", "speed", "tone"] = Query(alias="type"),
+    _: dict[str, int | str] = Depends(require_manager),
+) -> Response:
+    api_key = os.getenv("SARVAM_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Speech previews are unavailable. Configure SARVAM_API_KEY.",
+        )
+
+    language = "hi" if settings.language == "hi" else "hinglish" if settings.language == "hinglish" else "en"
+    preview_lines = {
+        "en": {
+            "sample": "Hello, I'm Aria from Aura Skincare. I'm here to help.",
+            "empathetic": "I understand this may be frustrating. I'm here to help you.",
+            "steady": "I'm here to help. Let's take this one step at a time.",
+            "professional": "I can help with that. Here's what you need to know.",
+        },
+        "hi": {
+            "sample": "नमस्ते, मैं ऑरा स्किनकेयर से आरिया हूँ। मैं आपकी मदद कर सकती हूँ।",
+            "empathetic": "मैं समझ सकती हूँ कि यह परेशानी की बात है। मैं आपकी मदद कर सकती हूँ।",
+            "steady": "मैं आपकी मदद के लिए यहाँ हूँ। आइए, इसे एक-एक करके देखते हैं।",
+            "professional": "मैं इसमें आपकी सहायता कर सकती हूँ। यहाँ ज़रूरी जानकारी है।",
+        },
+        "hinglish": {
+            "sample": "Namaste, main Aura Skincare se Aria hoon. Main aapki help kar sakti hoon.",
+            "empathetic": "Main samajh sakti hoon ki yeh frustrating ho sakta hai. Main aapki help ke liye hoon.",
+            "steady": "Main yahan aapki help ke liye hoon. Chaliye, ise ek-ek karke dekhte hain.",
+            "professional": "Main ismein aapki help kar sakti hoon. Yeh rahi zaroori jaankari.",
+        },
+    }
+    text = (
+        preview_lines[language][settings.tone]
+        if preview_type == "tone"
+        else preview_lines[language]["sample"]
+    )
+    tts_service = sarvam.TTS(
+        target_language_code="hi-IN" if language in {"hi", "hinglish"} else "en-IN",
+        model="bulbul:v3",
+        speaker=VOICE_SPEAKERS[settings.voice],
+        pace=settings.speed,
+        min_buffer_size=30,
+        api_key=api_key,
+    )
+    async with http_context.open():
+        try:
+            audio_frame = await tts_service.synthesize(text).collect()
+        finally:
+            await tts_service.aclose()
+
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav_file:
+        wav_file.setnchannels(audio_frame.num_channels)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(audio_frame.sample_rate)
+        wav_file.writeframes(bytes(audio_frame.data))
+    return Response(
+        content=audio.getvalue(),
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/session")

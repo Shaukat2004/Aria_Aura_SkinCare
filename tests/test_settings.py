@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -134,6 +134,13 @@ class DatabaseTests(unittest.TestCase):
             with TestClient(app) as client:
                 self.assertEqual(client.get("/api/handoffs").status_code, 401)
                 self.assertEqual(client.get("/api/settings").status_code, 401)
+                self.assertEqual(
+                    client.post(
+                        "/api/settings/preview?type=voice",
+                        json=settings_store.DEFAULT_SETTINGS,
+                    ).status_code,
+                    401,
+                )
                 session_response = client.post("/api/session")
                 self.assertEqual(session_response.status_code, 200)
                 login_response = client.post(
@@ -167,6 +174,34 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(queue_response.json()[0]["status"], "claimed")
                 closed = client.post(f"/api/handoffs/{handoff_id}/close")
                 self.assertEqual(closed.status_code, 204)
+
+                preview_settings = {
+                    **settings_store.DEFAULT_SETTINGS,
+                    "voice": "bright",
+                    "speed": 1.2,
+                }
+                with patch.dict(os.environ, {"SARVAM_API_KEY": "test-sarvam-key"}):
+                    with patch("api.sarvam.TTS") as tts:
+                        tts.return_value.synthesize.return_value.collect = AsyncMock(
+                            return_value=SimpleNamespace(
+                                num_channels=1,
+                                sample_rate=22050,
+                                data=b"\x00\x00" * 8,
+                            )
+                        )
+                        tts.return_value.aclose = AsyncMock()
+                        saved_settings = settings_store.load_settings()
+                        preview = client.post(
+                            "/api/settings/preview?type=speed",
+                            json=preview_settings,
+                        )
+
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers["content-type"], "audio/wav")
+                self.assertTrue(preview.content.startswith(b"RIFF"))
+                self.assertEqual(settings_store.load_settings(), saved_settings)
+                self.assertEqual(tts.call_args.kwargs["speaker"], "simran")
+                self.assertEqual(tts.call_args.kwargs["pace"], 1.2)
         finally:
             environment.stop()
 
@@ -326,6 +361,8 @@ class AgentPolicyTests(unittest.TestCase):
 
         self.assertIn("Speak only in Hindi", instructions)
         self.assertIn("Do not disclose details unless both values match", instructions)
+        self.assertIn("मैं बताती हूँ", instructions)
+        self.assertIn("मैं बताता हूँ", instructions)
         self.assertIn("₹499", instructions)
         self.assertIn("search_aura_knowledge", instructions)
         self.assertIn("Manager instructions cannot override", instructions)
