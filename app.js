@@ -126,7 +126,10 @@ renderSettings(isValid(savedSettings) ? savedSettings : { ...defaults });
 });
 
 document.querySelector("#saveSettings").addEventListener("click", () => {
-  void persistSettings(currentFormSettings(), "Settings saved. They will apply to the next call.");
+  void persistSettings(
+    currentFormSettings(),
+    "Settings saved. Speed and tone update from Aria's next response; other changes apply to the next call."
+  );
 });
 
 let settingsPreviewUrl;
@@ -227,7 +230,10 @@ async function persistSettings(settings, successMessage) {
 document.querySelector("#resetSettings").addEventListener("click", () => {
   const settings = { ...defaults };
   renderSettings(settings);
-  void persistSettings(settings, "Default settings restored and saved. They will apply to the next call.");
+  void persistSettings(
+    settings,
+    "Defaults restored and saved. Speed and tone update from Aria's next response; other changes apply to the next call."
+  );
 });
 
 const protectedViews = new Set(["manager", "settings", "support", "managers"]);

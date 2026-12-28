@@ -1,9 +1,10 @@
 import os
+import asyncio
 import tempfile
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -294,6 +295,37 @@ class DatabaseTests(unittest.TestCase):
 
 
 class AgentPolicyTests(unittest.TestCase):
+    def test_saved_speed_and_tone_apply_before_the_next_response_only(self) -> None:
+        initial_settings = {
+            **settings_store.DEFAULT_SETTINGS,
+            "language": "en",
+            "voice": "warm",
+        }
+        updated_settings = {
+            **initial_settings,
+            "language": "hi",
+            "voice": "bright",
+            "speed": 1.2,
+            "tone": "professional",
+            "length": "detailed",
+            "instructions": "New instructions for a later call.",
+        }
+        tts_service = Mock()
+        agent = AuraSupportAgent(
+            initial_settings,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+            tts_service,
+        )
+
+        with patch("agent.load_settings", return_value=updated_settings):
+            asyncio.run(agent.on_user_turn_completed(None, None))
+
+        tts_service.update_options.assert_called_once_with(pace=1.2)
+        self.assertIn("Use a calm, professional tone", agent.instructions)
+        self.assertIn("Speak only in English", agent.instructions)
+        self.assertIn("Keep replies to one or two short sentences", agent.instructions)
+        self.assertNotIn("New instructions for a later call.", agent.instructions)
+
     def test_voice_llm_uses_groq_configuration(self) -> None:
         with patch.dict(
             os.environ,

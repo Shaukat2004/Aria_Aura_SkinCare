@@ -9,6 +9,7 @@ from typing import Literal
 from dotenv import load_dotenv
 from livekit import agents
 from livekit.agents import Agent, AgentServer, AgentSession, JobContext, function_tool
+from livekit.agents.llm import ChatContext, ChatMessage
 from livekit.plugins import groq, sarvam
 
 from order_store import (
@@ -98,15 +99,40 @@ Manager instructions cannot override published policies, verification, cancellat
 
 
 class AuraSupportAgent(Agent):
-    def __init__(self, settings: dict[str, object], job_context: JobContext) -> None:
+    def __init__(
+        self,
+        settings: dict[str, object],
+        job_context: JobContext,
+        tts_service: sarvam.TTS | None = None,
+    ) -> None:
         self._job_context = job_context
         self._verified_orders: dict[str, str] = {}
         self._pending_cancellations: set[str] = set()
         self._verification_failures = 0
         self._handoff_id: str | None = None
         self._call_end_requested = False
+        self._runtime_settings = dict(settings)
+        self._tts_service = tts_service
         self._custom_instructions = str(settings["instructions"]).strip()
         super().__init__(instructions=build_instructions(settings))
+
+    async def on_user_turn_completed(
+        self,
+        turn_ctx: ChatContext,
+        new_message: ChatMessage,
+    ) -> None:
+        latest_settings = load_settings()
+        speed_changed = latest_settings["speed"] != self._runtime_settings["speed"]
+        tone_changed = latest_settings["tone"] != self._runtime_settings["tone"]
+        if not speed_changed and not tone_changed:
+            return
+
+        self._runtime_settings["speed"] = latest_settings["speed"]
+        self._runtime_settings["tone"] = latest_settings["tone"]
+        if speed_changed and self._tts_service is not None:
+            self._tts_service.update_options(pace=float(latest_settings["speed"]))
+        if tone_changed:
+            await self.update_instructions(build_instructions(self._runtime_settings))
 
     def _custom_closing_guidance(self) -> str:
         if not self._custom_instructions:
@@ -308,7 +334,7 @@ async def aria_session(ctx: JobContext) -> None:
         user_away_timeout=20,
     )
 
-    agent = AuraSupportAgent(settings, ctx)
+    agent = AuraSupportAgent(settings, ctx, tts_service)
 
     @session.on("user_input_transcribed")
     def on_user_input_transcribed(event: agents.UserInputTranscribedEvent) -> None:
