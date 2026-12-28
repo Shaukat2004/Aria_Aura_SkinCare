@@ -4,18 +4,25 @@ import tempfile
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 import jwt
+from livekit.agents import StopResponse
 from livekit.agents.llm import ChatMessage
 from pydantic import ValidationError
 
 import manager_store
 import order_store
 import settings_store
-from agent import AuraSupportAgent, build_instructions, create_voice_llm, select_tts_language
+from agent import (
+    AuraSupportAgent,
+    build_instructions,
+    create_voice_llm,
+    is_supported_customer_language,
+    select_tts_language,
+)
 from api import AriaSettings, app
 
 
@@ -524,6 +531,43 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertEqual(select_tts_language("auto", "Hello", "en-IN"), "en-IN")
         self.assertEqual(select_tts_language("hi", "Hello", "en-IN"), "hi-IN")
         self.assertEqual(select_tts_language("en", "नमस्ते", "hi-IN"), "en-IN")
+
+    def test_auto_language_mode_only_accepts_hindi_english_and_hinglish(self) -> None:
+        self.assertTrue(is_supported_customer_language("auto", "नमस्ते", "hi-IN"))
+        self.assertTrue(is_supported_customer_language("auto", "Hello", "en-IN"))
+        self.assertTrue(is_supported_customer_language("auto", "Namaste, how are you?", "hinglish"))
+        self.assertFalse(is_supported_customer_language("auto", "Bonjour", "fr-FR"))
+        self.assertTrue(is_supported_customer_language("en", "Bonjour", "fr-FR"))
+
+    def test_unsupported_auto_detected_language_gets_fixed_prompt_without_llm_reply(self) -> None:
+        agent = AuraSupportAgent(
+            settings_store.DEFAULT_SETTINGS,
+            SimpleNamespace(room=SimpleNamespace(name="test-room")),
+        )
+        agent.record_detected_customer_language("fr-FR")
+        speech = Mock()
+        speech.wait_for_playout = AsyncMock()
+        session = Mock()
+        session.say.return_value = speech
+
+        with patch.object(
+            AuraSupportAgent,
+            "session",
+            new_callable=PropertyMock,
+            return_value=session,
+        ):
+            with self.assertRaises(StopResponse):
+                asyncio.run(
+                    agent.on_user_turn_completed(
+                        SimpleNamespace(items=[]),
+                        ChatMessage(role="user", content=["Bonjour, comment ça va?"]),
+                    )
+                )
+
+        session.say.assert_called_once_with(
+            "Please speak in Hindi, English, or Hinglish so I can help you."
+        )
+        speech.wait_for_playout.assert_awaited_once()
 
     def test_custom_guidance_cannot_remove_order_safety_limits(self) -> None:
         instructions = build_instructions(

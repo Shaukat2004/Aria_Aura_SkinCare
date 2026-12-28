@@ -8,7 +8,14 @@ from typing import Literal
 
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentServer, AgentSession, JobContext, function_tool
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    StopResponse,
+    function_tool,
+)
 from livekit.agents.llm import ChatContext, ChatMessage
 from livekit.plugins import groq, sarvam
 
@@ -51,9 +58,30 @@ def select_tts_language(language_setting: str, transcript: str, detected_languag
     return "en-IN"
 
 
+def is_supported_customer_language(
+    language_setting: str,
+    transcript: str,
+    detected_language: str | None,
+) -> bool:
+    if language_setting != "auto":
+        return True
+
+    normalized_language = (detected_language or "").lower().replace("_", "-")
+    language_code = normalized_language.split("-")[0]
+    if language_code in {"en", "eng", "hi", "hin", "hinglish"}:
+        return True
+    if language_code and language_code not in {"auto", "und", "unknown"}:
+        return False
+
+    return bool(re.search(r"[A-Za-z]", transcript) or re.search(r"[\u0900-\u097f]", transcript))
+
+
 def build_instructions(settings: dict[str, object], policies: dict[str, object] | None = None) -> str:
     language = {
-        "auto": "Detect the customer's language and reply in that language.",
+        "auto": (
+            "Auto-detect only Hindi, English, or Hinglish. If another language is detected, "
+            "do not answer the request; ask the customer to speak in Hindi, English, or Hinglish."
+        ),
         "en": "Speak only in English.",
         "hi": "Speak only in Hindi.",
         "hinglish": "Speak in natural Hinglish, mixing Hindi and English as the customer does.",
@@ -117,6 +145,7 @@ class AuraSupportAgent(Agent):
         self._custom_instructions = str(settings["instructions"]).strip()
         self._customer_turn_sequence = 0
         self._last_customer_transcript = ""
+        self._detected_customer_language: str | None = None
         self._pending_cancellations: dict[str, int] = {}
         self._awaiting_more_help_answer = False
         super().__init__(instructions=build_instructions(settings))
@@ -128,6 +157,9 @@ class AuraSupportAgent(Agent):
         self._customer_turn_sequence += 1
         self._last_customer_transcript = normalized_transcript
 
+    def record_detected_customer_language(self, language: str | None) -> None:
+        self._detected_customer_language = language
+
     async def on_user_turn_completed(
         self,
         turn_ctx: ChatContext,
@@ -135,19 +167,31 @@ class AuraSupportAgent(Agent):
     ) -> None:
         self._awaiting_more_help_answer = self._last_assistant_offered_more_help(turn_ctx)
         self._call_end_requested = False
-        self.record_customer_transcript(new_message.text_content or "")
+        transcript = new_message.text_content or ""
+        self.record_customer_transcript(transcript)
+        detected_language = self._detected_customer_language
+        self._detected_customer_language = None
         latest_settings = load_settings()
         speed_changed = latest_settings["speed"] != self._runtime_settings["speed"]
         tone_changed = latest_settings["tone"] != self._runtime_settings["tone"]
-        if not speed_changed and not tone_changed:
-            return
+        if speed_changed or tone_changed:
+            self._runtime_settings["speed"] = latest_settings["speed"]
+            self._runtime_settings["tone"] = latest_settings["tone"]
+            if speed_changed and self._tts_service is not None:
+                self._tts_service.update_options(pace=float(latest_settings["speed"]))
+            if tone_changed:
+                await self.update_instructions(build_instructions(self._runtime_settings))
 
-        self._runtime_settings["speed"] = latest_settings["speed"]
-        self._runtime_settings["tone"] = latest_settings["tone"]
-        if speed_changed and self._tts_service is not None:
-            self._tts_service.update_options(pace=float(latest_settings["speed"]))
-        if tone_changed:
-            await self.update_instructions(build_instructions(self._runtime_settings))
+        if not is_supported_customer_language(
+            str(self._runtime_settings["language"]),
+            transcript,
+            detected_language,
+        ):
+            speech = self.session.say(
+                "Please speak in Hindi, English, or Hinglish so I can help you."
+            )
+            await speech.wait_for_playout()
+            raise StopResponse
 
     @staticmethod
     def _last_assistant_offered_more_help(turn_ctx: ChatContext) -> bool:
@@ -459,6 +503,9 @@ async def aria_session(ctx: JobContext) -> None:
     def on_user_input_transcribed(event: agents.UserInputTranscribedEvent) -> None:
         if not event.is_final:
             return
+        agent.record_detected_customer_language(
+            str(event.language) if event.language is not None else None
+        )
         tts_service.update_options(
             target_language_code=select_tts_language(
                 language,
